@@ -8,6 +8,7 @@ export class UiScene extends Phaser.Scene {
   private tiltText!: Phaser.GameObjects.Text; private nextPreview!: Phaser.GameObjects.Image; private muteText!: Phaser.GameObjects.Text;
   private smashButton!: Phaser.GameObjects.Container; private smashLabel!: Phaser.GameObjects.Text; private cooldownFill!: Phaser.GameObjects.Rectangle;
   private distanceText!: Phaser.GameObjects.Text; private gateText!: Phaser.GameObjects.Text; private overlay?: Phaser.GameObjects.Container;
+  private controlsText!: Phaser.GameObjects.Text;
   private width = GAME_WIDTH; private height = GAME_HEIGHT;
   private state: HudState = { score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00D2FF', hasValidWeld: false };
   public constructor() { super('UiScene'); }
@@ -27,8 +28,9 @@ export class UiScene extends Phaser.Scene {
     this.muteText = this.add.text(GAME_WIDTH - 24, 76, '♫', { fontFamily: 'sans-serif', fontSize: '20px', color: '#fff' }).setOrigin(.5).setInteractive();
     this.muteText.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
     this.distanceText = this.add.text(GAME_WIDTH / 2, 26, '0 m · 110 px/s', { fontFamily: 'sans-serif', fontSize: '14px', color: '#FFE066', fontStyle: 'bold' }).setOrigin(.5);
-    this.gateText = this.add.text(GAME_WIDTH / 2, 53, '', { fontFamily: 'sans-serif', fontSize: '13px', color: '#FFB800', fontStyle: 'bold' }).setOrigin(.5);
-    this.tiltText = this.add.text(GAME_WIDTH / 2, GAME_HEIGHT - 130, 'KEEL 0.0°', { fontFamily: 'sans-serif', fontSize: '13px', color: '#00D2FF', fontStyle: 'bold' }).setOrigin(.5);
+    this.gateText = this.add.text(GAME_WIDTH / 2, 112, '', { fontFamily: 'sans-serif', fontSize: '13px', color: '#FFB800', fontStyle: 'bold' }).setOrigin(.5);
+    this.tiltText = this.add.text(250, 42, 'TILT 0°', { fontFamily: 'sans-serif', fontSize: '12px', color: '#00D2FF', fontStyle: 'bold', backgroundColor: '#172331', padding: { x: 8, y: 6 } }).setOrigin(0, .5);
+    this.controlsText = this.add.text(GAME_WIDTH / 2, 58, 'AIM: Mouse / A-D  •  DROP: Click / S  •  SMASH: Space', { fontFamily: 'sans-serif', fontSize: '11px', color: '#B8C4D2', backgroundColor: '#111923', padding: { x: 10, y: 4 } }).setOrigin(.5);
     this.smashButton = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 92).setDepth(20);
     const frame = this.add.graphics(); frame.fillStyle(0x202a3b, 1).fillRoundedRect(-190, -25, 380, 50, 13); frame.lineStyle(2, 0x526071, .9).strokeRoundedRect(-190, -25, 380, 50, 13);
     this.smashLabel = this.add.text(0, 0, 'HYDRAULIC SMASH', { fontFamily: 'sans-serif', fontSize: '16px', color: '#F5F8FF', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(.5);
@@ -55,8 +57,8 @@ export class UiScene extends Phaser.Scene {
   private layout(width: number, height: number): void {
     this.width = width; this.height = height;
     this.bestText?.setPosition(width - 18, 40); this.muteText?.setPosition(width - 24, 76);
-    this.distanceText?.setPosition(width / 2, 26); this.gateText?.setPosition(width / 2, 53);
-    this.tiltText?.setPosition(width / 2, height - 130);
+    this.distanceText?.setPosition(width / 2, 26); this.gateText?.setPosition(width / 2, 112); this.controlsText?.setPosition(width / 2, 58);
+    this.tiltText?.setPosition(250, 42);
     this.smashButton?.setPosition(width / 2, height - 104).setScale(Math.min(1, width / 420));
     this.cooldownFill?.setPosition(width / 2 - Math.min(180, width * .38), height - 78);
   }
@@ -65,10 +67,18 @@ export class UiScene extends Phaser.Scene {
     this.state = state; this.scoreText.setText(Math.floor(state.score).toString().padStart(6, '0'));
     this.bestText.setText(`BEST ${Math.floor(state.best)}`); this.comboText.setText(`COMBO x${state.combo}`);
     this.nextPreview.setTexture(`block-${state.nextColor}`); this.distanceText.setText(`${Math.floor(state.distance)} m · ${Math.floor(state.speed)} px/s`);
-    const degrees = Phaser.Math.RadToDeg(state.angle); this.tiltText.setText(`KEEL ${degrees >= 0 ? '+' : ''}${degrees.toFixed(1)}°`).setColor(Math.abs(state.angle) >= TIP_ANGLE * .77 ? '#FF3B6B' : '#00D2FF');
+    const degrees = Math.round(Math.abs(Phaser.Math.RadToDeg(state.angle)));
+    const keelColor = degrees >= 23 ? '#FF3B6B' : degrees >= 13 ? '#FFB800' : '#00D2FF';
+    this.tiltText.setText(`TILT ${degrees}°`).setColor(keelColor);
+    this.tweens.killTweensOf(this.tiltText);
+    if (degrees >= 23) this.tweens.add({ targets: this.tiltText, alpha: .45, duration: 360, yoyo: true, repeat: -1 }); else this.tiltText.setAlpha(1);
     this.muteText.setText(state.muted ? '×' : '♫'); this.updateButton(); this.updateCooldown();
   }
-  private updateButton(): void { this.smashLabel.setText(this.state.hasValidWeld ? 'SMASH · WELD READY!' : 'HYDRAULIC SMASH').setColor(this.state.hasValidWeld ? '#FFF3B0' : '#F5F8FF'); }
+  private updateButton(): void {
+    this.smashLabel.setText(this.state.hasValidWeld ? 'SMASH · WELD READY!' : 'HYDRAULIC SMASH').setColor(this.state.hasValidWeld ? '#FFF3B0' : '#F5F8FF');
+    const frame = this.smashButton?.first as Phaser.GameObjects.Graphics | undefined;
+    if (frame) { frame.clear(); frame.fillStyle(this.state.hasValidWeld ? 0x3a3020 : 0x202a3b, 1).fillRoundedRect(-190, -25, 380, 50, 13); frame.lineStyle(this.state.hasValidWeld ? 3 : 2, this.state.hasValidWeld ? 0xffe066 : 0x526071, .95).strokeRoundedRect(-190, -25, 380, 50, 13); }
+  }
   private updateCooldown(): void { const width = Math.min(360, this.width * .76); this.cooldownFill.setSize(width * Phaser.Math.Clamp(this.state.cooldown, 0, 1), 5).setFillStyle(this.state.hasValidWeld ? 0xffe066 : 0x00d2ff); }
   private showNotice(label: string): void {
     const text = this.add.text(this.width / 2, this.height * .39, label, { fontFamily: 'sans-serif', fontSize: this.width < 500 ? '16px' : '22px', color: '#FFE066', fontStyle: 'bold', stroke: '#090C15', strokeThickness: 5 }).setOrigin(.5).setDepth(50);
