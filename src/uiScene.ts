@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { BUFFS, GAME_HEIGHT, GAME_WIDTH, HAMMER_COOLDOWN, PALETTE, TIP_ANGLE } from './config';
 
-interface HudState { score: number; combo: number; angle: number; best: number; started: boolean; cooldown: number; welds: number; muted: boolean; }
+interface HudState { score: number; combo: number; angle: number; best: number; started: boolean; cooldown: number; welds: number; muted: boolean; nextColor: string; }
 type Buff = typeof BUFFS[number];
 
 export class UiScene extends Phaser.Scene {
@@ -9,23 +9,28 @@ export class UiScene extends Phaser.Scene {
   private bestText!: Phaser.GameObjects.Text;
   private comboText!: Phaser.GameObjects.Text;
   private tiltText!: Phaser.GameObjects.Text;
+  private nextPreview!: Phaser.GameObjects.Image;
+  private muteText!: Phaser.GameObjects.Text;
   private smashRing!: Phaser.GameObjects.Graphics;
   private smashButton!: Phaser.GameObjects.Container;
   private smashLabel!: Phaser.GameObjects.Text;
   private overlay?: Phaser.GameObjects.Container;
-  private state: HudState = { score: 0, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false };
+  private state: HudState = { score: 0, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#38BDF8' };
 
   public constructor() { super('UiScene'); }
   public create(): void {
-    this.scoreText = this.add.text(28, 28, '000000', { fontFamily: 'sans-serif', fontSize: '36px', color: '#FFFFFF', fontStyle: 'bold' });
-    this.add.text(30, 70, 'SCORE', { fontFamily: 'sans-serif', fontSize: '13px', color: '#AAB4C5', letterSpacing: 3 });
-    this.bestText = this.add.text(GAME_WIDTH - 30, 34, 'BEST  0', { fontFamily: 'sans-serif', fontSize: '16px', color: '#AAB4C5' }).setOrigin(1, 0);
-    this.comboText = this.add.text(30, 111, 'COMBO  ×1', { fontFamily: 'sans-serif', fontSize: '18px', color: '#FFB800', fontStyle: 'bold' });
-    this.tiltText = this.add.text(GAME_WIDTH / 2, 164, 'KEEL  0.0°', { fontFamily: 'sans-serif', fontSize: '15px', color: '#38BDF8', fontStyle: 'bold' }).setOrigin(0.5);
-    const muteBg = this.add.rectangle(GAME_WIDTH - 42, 38, 36, 36, 0x1e2430, 0.95).setStrokeStyle(1, 0x526071).setInteractive({ useHandCursor: true });
-    const muteText = this.add.text(GAME_WIDTH - 42, 38, '♫', { fontFamily: 'sans-serif', fontSize: '18px', color: '#FFFFFF', fontStyle: 'bold' }).setOrigin(0.5);
+    this.add.text(44, 28, 'SCORE', { fontFamily: 'sans-serif', fontSize: '13px', color: '#AAB4C5', letterSpacing: 3 });
+    this.scoreText = this.add.text(44, 42, '000000', { fontFamily: 'sans-serif', fontSize: '32px', color: '#FFFFFF', fontStyle: 'bold' });
+    this.bestText = this.add.text(785, 37, 'BEST  0', { fontFamily: 'sans-serif', fontSize: '16px', color: '#AAB4C5' }).setOrigin(1, 0);
+    this.comboText = this.add.text(44, 92, 'COMBO  x1', { fontFamily: 'sans-serif', fontSize: '16px', color: '#FFB800', fontStyle: 'bold' });
+    this.tiltText = this.add.text(GAME_WIDTH / 2, 1005, 'KEEL  0.0°', { fontFamily: 'sans-serif', fontSize: '15px', color: '#38BDF8', fontStyle: 'bold' }).setOrigin(0.5);
+    this.add.text(432, 44, 'NEXT', { fontFamily: 'sans-serif', fontSize: '12px', color: '#AAB4C5', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(1, 0.5);
+    this.add.rectangle(475, 48, 42, 40, 0x1e2430, 0.95).setStrokeStyle(1, 0x526071);
+    this.nextPreview = this.add.image(475, 48, 'block-#38BDF8').setDisplaySize(30, 26);
+    const muteBg = this.add.rectangle(836, 48, 44, 44, 0x1e2430, 0.95).setStrokeStyle(1, 0x526071).setInteractive({ useHandCursor: true });
+    this.muteText = this.add.text(836, 48, '♪', { fontFamily: 'sans-serif', fontSize: '20px', color: '#FFFFFF', fontStyle: 'bold' }).setOrigin(0.5);
     muteBg.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
-    this.add.text(GAME_WIDTH / 2, 106, 'A / D OR DRAG: AIM   |   S / RELEASE: DROP   |   SPACE / BUTTON: SMASH', { fontFamily: 'sans-serif', fontSize: '12px', color: '#728095', letterSpacing: 1 }).setOrigin(0.5);
+    this.add.text(GAME_WIDTH / 2, 104, 'A/D or Drag: Aim • S/Release: Drop • SPACE: Smash', { fontFamily: 'sans-serif', fontSize: '12px', color: '#728095', letterSpacing: 0.5 }).setOrigin(0.5);
     this.smashRing = this.add.graphics().setDepth(21);
     this.smashButton = this.add.container(GAME_WIDTH / 2, 1125).setDepth(20);
     const bg = this.add.graphics(); bg.fillStyle(0x252d3a, 1).fillRoundedRect(-280, -42, 560, 84, 15); bg.lineStyle(2, 0xffb800, 0.7).strokeRoundedRect(-280, -42, 560, 84, 15);
@@ -47,14 +52,14 @@ export class UiScene extends Phaser.Scene {
     this.scoreText.setText(Math.floor(state.score).toString().padStart(6, '0'));
     this.bestText.setText(`BEST  ${Math.floor(state.best)}`);
     this.comboText.setText(`COMBO  ×${state.combo}`);
+    this.nextPreview.setTexture(`block-${state.nextColor}`).setDisplaySize(30, 26);
     const degrees = Phaser.Math.RadToDeg(state.angle);
     const danger = Math.abs(state.angle) >= TIP_ANGLE * 23 / 30;
     this.tiltText.setText(`KEEL  ${degrees >= 0 ? '+' : ''}${degrees.toFixed(1)}°`).setColor(danger ? '#FF4D1A' : Math.abs(degrees) >= 13 ? '#FFB800' : '#38BDF8');
     this.updateButton();
     this.drawCooldown(state.cooldown);
     if (!state.started && !this.overlay) this.showStartHint();
-    const mute = this.children.list.find((child) => child instanceof Phaser.GameObjects.Text && (child.text === '♫' || child.text === '×')) as Phaser.GameObjects.Text | undefined;
-    mute?.setText(state.muted ? '×' : '♫');
+    this.muteText.setText(state.muted ? '×' : '♪');
   }
   private updateButton(): void {
     const ready = this.state.cooldown >= 1, weld = Boolean(this.smashButton?.getData('weldReady'));

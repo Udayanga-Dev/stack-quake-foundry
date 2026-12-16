@@ -1,5 +1,6 @@
 export const GAME_WIDTH = 900;
 export const GAME_HEIGHT = 1200;
+export const BARGE_CENTER_X = 450;
 export const GRID_COLUMNS = 8;
 export const GRID_ROWS = 12;
 export const CELL_SIZE = 62;
@@ -27,9 +28,9 @@ export const PHYSICS = {
   blockFriction: 0.92, angularLimit: 2.2,
 } as const;
 export const LAYOUT = {
-  bargeY: 812, bargeWidth: 496, bargeHeight: 46, gridY: 789, craneY: 135,
+  bargeY: 812, bargeWidth: 496, bargeHeight: 46, gridY: 789, craneY: 205, hammerY: 145,
   lavaY: 1040, lavaAmplitude: 12, gridPadding: 14, keelY: 880,
-  dropXMin: 233, dropXMax: 667, laserTop: 175, laserBottom: 760,
+  dropXMin: 170, dropXMax: 730, laserTop: 175, laserBottom: 760,
 } as const;
 export const AUDIO = {
   landStartHz: 180, landEndHz: 95, landDuration: 0.09, landClankHz: 740,
