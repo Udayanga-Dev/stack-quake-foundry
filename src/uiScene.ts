@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { GAME_HEIGHT, GAME_WIDTH } from './config';
+import { GAME_HEIGHT, GAME_WIDTH, PORT_INTERVAL } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
 
@@ -25,7 +25,7 @@ export class UiScene extends Phaser.Scene {
   public create(): void {
     document.getElementById('ad-banner-slot')?.setAttribute('data-ad-active', String(hasExternalBannerAd()));
     this.tweens.killAll(); this.time.removeAllEvents(); this.overlay?.destroy(true); this.overlay = undefined; this.overlayMode = undefined; this.gameOverState = undefined;
-    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed'];
+    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset'];
     oldEvents.forEach((event) => this.events.off(event));
     this.state = { score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00D2FF', hasValidWeld: false, nextPort: 500, portProgress: 0, loadRatio: 0 };
     this.buttonWeldState = undefined; this.dangerPulse = false; this.loadPulse = false;
@@ -48,7 +48,7 @@ export class UiScene extends Phaser.Scene {
     this.portFill = this.add.rectangle(GAME_WIDTH / 2 - 140, 39, 0, 4, 0xffb800, 1).setOrigin(0, .5);
     this.portBoat = this.add.circle(GAME_WIDTH / 2 - 140, 39, 5, 0x00d2ff).setStrokeStyle(1, 0xffffff);
     this.distanceText = this.add.text(GAME_WIDTH / 2, 76, '0 m', { fontFamily: 'sans-serif', fontSize: '12px', color: '#AAB4C5' }).setOrigin(.5);
-    this.loadText = this.add.text(GAME_WIDTH / 2 - 150, 62, 'LOAD 0%', { fontFamily: 'sans-serif', fontSize: '14px', color: '#00D2FF', fontStyle: 'bold' }).setOrigin(1, .5);
+    this.loadText = this.add.text(GAME_WIDTH / 2 - 150, 62, 'LOAD 0%', { fontFamily: 'sans-serif', fontSize: '14px', color: '#00D2FF', fontStyle: 'bold', backgroundColor: '#172331', padding: { x: 9, y: 5 } }).setOrigin(1, .5);
     this.loadTrack = this.add.rectangle(GAME_WIDTH / 2 - 143, 62, 112, 7, 0x26364d, .95).setOrigin(0, .5);
     this.loadFill = this.add.rectangle(GAME_WIDTH / 2 - 143, 62, 0, 5, 0x00d2ff, 1).setOrigin(0, .5);
     this.tiltText = this.add.text(GAME_WIDTH / 2 + 12, 62, 'TILT 0°', { fontFamily: 'sans-serif', fontSize: '14px', color: '#00D2FF', fontStyle: 'bold', backgroundColor: '#172331', padding: { x: 8, y: 4 } }).setOrigin(0, .5);
@@ -70,16 +70,25 @@ export class UiScene extends Phaser.Scene {
     this.events.on('gate', (clearance: number, distance: number) => this.gateText.setText(distance < 1 ? '' : `SLAG GATE · ${clearance} BLOCK CLEARANCE · ${Math.ceil(distance)} m`));
     this.events.on('gateHit', (cut: number) => this.showNotice(`BRIDGE GRAZED · ${cut} CRATES LOST`));
     this.events.on('overdrive', () => this.showNotice('BOILER OVERDRIVE · 2X POWER'));
+    this.events.on('spectacle', (message: string) => this.showNotice(message));
     this.events.on('gameover', (score: number, best: number, revived: boolean, doubled: boolean, distance: number, reason: FailureReason = 'stack') => this.showGameOver(score, best, revived, doubled, distance, reason));
     this.events.on('revived', () => this.clearOverlay()); this.events.on('runStarted', () => this.clearOverlay());
     this.events.on('paused', () => this.showPause()); this.events.on('resumed', () => this.clearOverlay());
     this.events.on('rescuePrompt', () => this.showRescuePrompt());
+    this.events.on('reset', () => { this.clearOverlay(); this.gameOverState = undefined; this.state.started = false; });
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
     this.scale.off('resize', this.handleResize, this); this.scale.on('resize', this.handleResize, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', this.handleResize, this));
     this.input.keyboard?.off('keydown', this.onMenuKeyDown, this); this.input.keyboard?.on('keydown', this.onMenuKeyDown, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.input.keyboard?.off('keydown', this.onMenuKeyDown, this));
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
     this.scene.get('GameScene').events.emit('requestHud'); this.showStartScreen();
+  }
+  private shutdown(): void {
+    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset']) this.events.off(event);
+    this.input.keyboard?.off('keydown', this.onMenuKeyDown, this);
+    this.scale.off('resize', this.handleResize, this);
+    this.clearOverlay();
   }
   private layout(width: number, height: number): void {
     this.width = width; this.height = height;
@@ -88,16 +97,16 @@ export class UiScene extends Phaser.Scene {
       this.scoreCaption?.setPosition(12, 7); this.scoreText?.setPosition(12, 22).setFontSize(21);
       this.comboText?.setPosition(12, 62); this.nextCaption?.setPosition(width - 38, 62); this.nextFrame?.setPosition(width - 18, 62); this.nextPreview?.setPosition(width - 18, 62);
       this.bestText?.setPosition(width - 12, 11); this.pauseButton?.setPosition(width - 78, 29); this.soundButton?.setPosition(width - 29, 29);
-      this.portText?.setPosition(width / 2, 13); this.distanceText?.setPosition(width / 2, 80);
-      this.loadText?.setText(`LOAD ${Math.round(this.state.loadRatio * 100)}% · TILT ${Math.round(Math.abs(Phaser.Math.RadToDeg(this.state.angle)))}°`).setPosition(width / 2, 61).setOrigin(.5, .5);
-      this.loadTrack?.setVisible(false); this.loadFill?.setVisible(false); this.tiltText?.setVisible(false); this.warningText?.setPosition(width / 2, 82);
-      this.gateText?.setPosition(width / 2, 92);
+      this.portText?.setPosition(width / 2, 13); this.distanceText?.setVisible(false);
+      this.loadText?.setPosition(width / 2 - 66, 61).setOrigin(.5, .5);
+      this.loadTrack?.setVisible(false); this.loadFill?.setVisible(false); this.tiltText?.setVisible(true).setPosition(width / 2 + 66, 61).setOrigin(.5, .5); this.warningText?.setVisible(false);
+      this.gateText?.setVisible(false);
     } else {
       this.scoreCaption?.setPosition(28, 10); this.scoreText?.setPosition(28, 27).setFontSize(26);
       this.comboText?.setPosition(154, 27); this.nextCaption?.setPosition(288, 27); this.nextFrame?.setPosition(316, 27); this.nextPreview?.setPosition(316, 27);
-      this.bestText?.setPosition(width - 144, 25); this.pauseButton?.setPosition(width - 82, 27); this.soundButton?.setPosition(width - 32, 27); this.muteText?.setPosition(width - 32, 27);
-      this.portText?.setPosition(width / 2, 13); this.distanceText?.setPosition(width / 2, 80); this.loadText?.setPosition(width / 2 - 150, 62).setOrigin(1, .5);
-      this.loadTrack?.setVisible(true).setPosition(width / 2 - 143, 62); this.loadFill?.setVisible(true).setPosition(width / 2 - 143, 62); this.tiltText?.setVisible(true).setPosition(width / 2 + 12, 62); this.warningText?.setPosition(width / 2, 82); this.gateText?.setPosition(width / 2, 92);
+      this.bestText?.setPosition(width - 170, 27); this.pauseButton?.setPosition(width - 104, 27); this.soundButton?.setPosition(width - 48, 27); this.muteText?.setPosition(width - 48, 27);
+      this.portText?.setPosition(width / 2, 13); this.distanceText?.setVisible(false); this.loadText?.setPosition(width / 2 - 80, 61).setOrigin(.5, .5);
+      this.loadTrack?.setVisible(false); this.loadFill?.setVisible(false); this.tiltText?.setVisible(true).setPosition(width / 2 + 80, 61).setOrigin(.5, .5); this.warningText?.setVisible(false); this.gateText?.setVisible(false);
     }
     const barWidth = Math.min(width < 520 ? 145 : 280, width * (width < 520 ? .46 : .35)), left = width / 2 - barWidth / 2;
     this.portTrack?.setPosition(width / 2, 39).setSize(barWidth, 4); this.portFill?.setPosition(left, 39); this.portBoat?.setPosition(left + barWidth * this.state.portProgress, 39);
@@ -109,16 +118,18 @@ export class UiScene extends Phaser.Scene {
   private updateHud(state: HudState): void {
     this.state = state; this.scoreText.setText(Math.floor(state.score).toString().padStart(6, '0')); this.bestText.setText(`BEST ${Math.floor(state.best)}`);
     this.comboText.setText(`COMBO x${state.combo}`); this.nextPreview.setTexture(`block-${state.nextColor}`); this.distanceText.setText(`${Math.floor(state.distance)} m`);
-    const portNo = Math.ceil(state.nextPort / 500);
-    this.portText.setText(this.width < 520 ? `PORT ${portNo} · ${state.nextPort}m` : `BOAT  ────●────  PORT ${portNo}: ${state.nextPort}m`);
+    const portNo = Math.floor(state.distance / PORT_INTERVAL) + 1;
+    const portDistance = Math.floor(state.distance % PORT_INTERVAL);
+    this.portText.setText(`PORT ${portNo}: ${portDistance}m / ${PORT_INTERVAL}m`);
+    const progress = (state.distance % PORT_INTERVAL) / PORT_INTERVAL;
     const barWidth = Math.min(this.width < 520 ? 145 : 280, this.width * (this.width < 520 ? .46 : .35)), left = this.width / 2 - barWidth / 2;
-    this.portFill.setPosition(left, 39).setSize(barWidth * Phaser.Math.Clamp(state.portProgress, 0, 1), 4); this.portBoat.setPosition(left + barWidth * Phaser.Math.Clamp(state.portProgress, 0, 1), 39);
+    this.portFill.setPosition(left, 39).setSize(barWidth * progress, 4); this.portBoat.setPosition(left + barWidth * progress, 39);
     const load = Phaser.Math.Clamp(state.loadRatio, 0, 1), loadColor = load >= .78 ? '#FF3B55' : load >= .45 ? '#FFB800' : '#00D2FF';
     this.loadText.setText(this.width < 520 ? `LOAD ${Math.round(load * 100)}% · TILT ${Math.round(Math.abs(Phaser.Math.RadToDeg(state.angle)))}°` : `LOAD ${Math.round(load * 100)}%`).setColor(loadColor);
     this.loadFill.setSize(112 * load, 5).setFillStyle(load >= .78 ? 0xff3b55 : load >= .45 ? 0xffb800 : 0x00d2ff);
-    this.warningText.setText(load >= .78 ? 'OVERLOAD WARNING' : ''); this.warningText.setVisible(load >= .78); this.distanceText.setVisible(load < .78); this.gateText.setVisible(load < .78);
+    this.warningText.setText(load >= .78 ? 'OVERLOAD WARNING' : ''); this.warningText.setVisible(false); this.distanceText.setVisible(false); this.gateText.setVisible(false);
     if ((load >= .78) !== this.loadPulse) { this.loadPulse = load >= .78; this.tweens.killTweensOf(this.warningText); this.warningText.setAlpha(1); if (this.loadPulse) this.tweens.add({ targets: this.warningText, alpha: .35, duration: 300, yoyo: true, repeat: -1 }); }
-    const degrees = Math.round(Math.abs(Phaser.Math.RadToDeg(state.angle))), tiltColor = degrees >= 23 ? '#FF3B55' : degrees >= 13 ? '#FFB800' : '#00D2FF';
+    const degrees = Math.round(Math.abs(Phaser.Math.RadToDeg(state.angle))), tiltColor = degrees >= 23 ? '#FF3B55' : degrees >= 14 ? '#FFB800' : '#00D2FF';
     this.tiltText.setText(`TILT ${degrees}°`).setColor(tiltColor);
     if ((degrees >= 23) !== this.dangerPulse) { this.dangerPulse = degrees >= 23; this.tweens.killTweensOf(this.tiltText); this.tiltText.setAlpha(1); if (this.dangerPulse) this.tweens.add({ targets: this.tiltText, alpha: .4, duration: 360, yoyo: true, repeat: -1 }); }
     this.muteText.setText(state.muted ? '×' : '♪'); this.updateButton(); this.updateCooldown();
@@ -129,6 +140,8 @@ export class UiScene extends Phaser.Scene {
     const frame = this.smashButton.first as Phaser.GameObjects.Graphics;
     frame.clear(); frame.fillStyle(this.state.hasValidWeld ? 0x3a3020 : 0x202a3b, 1).fillRoundedRect(-160, -22, 320, 44, 12);
     frame.lineStyle(this.state.hasValidWeld ? 3 : 2, this.state.hasValidWeld ? 0xffe066 : 0x526071, .95).strokeRoundedRect(-160, -22, 320, 44, 12);
+    this.tweens.killTweensOf(this.smashButton); this.smashButton.setAlpha(1);
+    if (this.state.hasValidWeld) this.tweens.add({ targets: this.smashButton, alpha: .72, duration: 380, yoyo: true, repeat: -1 });
   }
   private updateCooldown(): void { const width = Math.min(300, this.width * .76); this.cooldownFill.setSize(width * Phaser.Math.Clamp(this.state.cooldown, 0, 1), 4).setFillStyle(this.state.hasValidWeld ? 0xffe066 : 0x00d2ff); }
   private onMenuKeyDown(event: KeyboardEvent): void {
@@ -177,7 +190,7 @@ export class UiScene extends Phaser.Scene {
     const cx = this.width / 2, cy = this.height / 2, cardW = Math.min(430, this.width - 28), cardH = Math.min(410, this.height - 24);
     this.overlay.add(this.add.rectangle(cx, cy, this.width, this.height, 0x050913, .78).setInteractive());
     this.overlay.add(this.add.rectangle(cx, cy, cardW, cardH, 0x141e2c, .99).setStrokeStyle(2, 0x71849a));
-    const reasonText: Record<FailureReason, string> = { capsized: 'CAPSIZED!', overload: 'SUNK BY OVERLOAD!', gate: 'SHATTERED BY GATE!', stack: 'CARGO STACK COLLAPSED!' };
+    const reasonText: Record<FailureReason, string> = { capsized: 'CAPSIZED!', overload: 'SUNK BY OVERLOAD!', stack: 'STACK OVERFLOW!' };
     this.overlay.add(this.add.text(cx, cy - 145, reasonText[reason], { fontFamily: 'sans-serif', fontSize: this.width < 500 ? '24px' : '30px', color: '#FF3B55', fontStyle: 'bold', align: 'center' }).setOrigin(.5));
     this.overlay.add(this.add.text(cx, cy - 100, `SCORE ${Math.floor(score).toLocaleString()}  ·  ${Math.floor(distance)}m`, { fontFamily: 'sans-serif', fontSize: '16px', color: '#fff' }).setOrigin(.5));
     this.overlay.add(this.add.text(cx, cy - 74, `BEST ${Math.floor(best).toLocaleString()}`, { fontFamily: 'sans-serif', fontSize: '14px', color: '#FFE066' }).setOrigin(.5));

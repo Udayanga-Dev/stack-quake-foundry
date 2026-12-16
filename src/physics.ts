@@ -33,7 +33,7 @@ export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeco
   const verticalAcceleration = (state.targetDraftY - state.y) * PHYSICS.boatVerticalSpring - state.vy * PHYSICS.boatVerticalDamping;
   state.vy += verticalAcceleration * dt;
   state.y += state.vy * dt;
-  return Math.abs(state.angle) >= TIP_ANGLE || blocks.some((block) => block.row >= GRID_ROWS);
+  return Math.abs(state.angle) >= TIP_ANGLE;
 }
 
 export function applyLandingImpulse(state: BargeState, impactMomentum: number, column: number): void {
