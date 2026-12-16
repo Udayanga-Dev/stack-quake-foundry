@@ -37,6 +37,11 @@ export const AUDIO = {
   weldBaseHz: 330, weldScale: 1.12, weldMaxCombo: 12, failStartHz: 75, failEndHz: 28,
   failDuration: 0.5, masterGain: 0.08,
 } as const;
+export const VFX = {
+  sparkCount: 22, sparkLifeMin: 150, sparkLifeMax: 430, sparkSpeedMin: 55, sparkSpeedMax: 230,
+  sparkGravityY: 170, sparkScaleStart: 0.9, sparkScaleEnd: 0, sparkTint: [0xFFB800, 0xFF4D1A, 0xFFFFFF],
+  hammerFlashMs: 95, weldFlashMs: 240,
+} as const;
 export const COLORS_UNLOCK_AT = [0, 0, 5, 10] as const;
 export const BUFFS = [
   { id: 'keel', title: 'WIDE KEEL', detail: '+15% buoyancy' },

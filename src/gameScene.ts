@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { AUDIO, BLOCK_HEIGHT, BLOCK_WIDTH, BUFFS, CAMERA_ZOOM_MIN, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_BASE_SECONDS, DROP_MIN_SECONDS, DROP_RAMP_PER_SECOND, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HIT_STOP_MS, LAYOUT, PALETTE, PHYSICS, SHAKE_MS, STORAGE_BEST_KEY, TIP_ANGLE, WAVE_WELDS } from './config';
+import { BLOCK_HEIGHT, BLOCK_WIDTH, BUFFS, CAMERA_ZOOM_MIN, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_BASE_SECONDS, DROP_MIN_SECONDS, DROP_RAMP_PER_SECOND, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HIT_STOP_MS, LAYOUT, PALETTE, PHYSICS, SHAKE_MS, STORAGE_BEST_KEY, TIP_ANGLE, VFX, WAVE_WELDS } from './config';
 import { audio } from './audio';
 import { blocksAt, cellCenterX, findWeldClusters, stepBarge, type Block, type BargeState, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
@@ -33,6 +33,7 @@ export class GameScene extends Phaser.Scene {
   private gridGraphics!: Phaser.GameObjects.Graphics;
   private bargeHull!: Phaser.GameObjects.Graphics;
   private blockSprites: Phaser.GameObjects.Image[] = [];
+  private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private sparkTimer = 0;
   private hitStopMs = 0;
   private touchDropPending = false;
@@ -54,6 +55,15 @@ export class GameScene extends Phaser.Scene {
     this.gfx = this.add.graphics().setDepth(7);
     this.createBlockTextures();
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDepth(6).setVisible(false));
+    if (!this.textures.exists('foundry-spark')) {
+      const spark = this.make.graphics({ x: 0, y: 0 });
+      spark.fillStyle(0xffffff, 1).fillCircle(4, 4, 4); spark.generateTexture('foundry-spark', 8, 8); spark.destroy();
+    }
+    this.sparkEmitter = this.add.particles(0, 0, 'foundry-spark', {
+      lifespan: { min: VFX.sparkLifeMin, max: VFX.sparkLifeMax }, speed: { min: VFX.sparkSpeedMin, max: VFX.sparkSpeedMax },
+      angle: { min: 205, max: 335 }, gravityY: VFX.sparkGravityY, scale: { start: VFX.sparkScaleStart, end: VFX.sparkScaleEnd },
+      alpha: { start: 1, end: 0 }, tint: [...VFX.sparkTint], blendMode: 'ADD', emitting: false,
+    }).setDepth(11);
     this.scene.launch('UiScene');
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
@@ -162,12 +172,14 @@ export class GameScene extends Phaser.Scene {
     this.hitStopMs = HIT_STOP_MS;
     this.cameras.main.shake(SHAKE_MS, 6 / GAME_WIDTH);
     this.tweens.add({ targets: this.hammer, y: 615, duration: 110, yoyo: true, hold: 40, ease: 'Quad.In', onComplete: () => { this.hammer.y = 320; } });
+    this.sparkEmitter.explode(VFX.sparkCount, GAME_WIDTH / 2, LAYOUT.bargeY - LAYOUT.bargeHeight / 2);
     audio.smash();
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
       this.welds += result.blocksWelded; this.score += 100 * result.blocksWelded * this.combo * (this.elapsed < this.doubleUntil ? 2 : 1);
       this.combo = Math.min(10, this.combo + 1); this.barge.angularVelocity -= PHYSICS.smashImpulse * this.barge.angle;
       audio.weld(this.combo); this.events.emit('weld', result.blocksWelded);
+      this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), GAME_WIDTH / 2, LAYOUT.bargeY - LAYOUT.bargeHeight / 2 - CELL_SIZE);
       if (Math.floor(this.welds / WAVE_WELDS) > Math.floor((this.welds - result.blocksWelded) / WAVE_WELDS)) this.showWave();
     } else {
       this.combo = 1; this.barge.angularVelocity -= PHYSICS.missImpulse * this.barge.angle;
