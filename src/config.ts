@@ -15,6 +15,13 @@ export const DROP_MIN_SECONDS = 1.15;
 export const DROP_BASE_SECONDS = 2.6;
 export const DROP_RAMP_PER_SECOND = 0.012;
 export const HAMMER_COOLDOWN = 0.65;
+export const DROP_ACCELERATION = 3400;
+export const DROP_DURATION_MS = 110;
+export const INPUT_BUFFER_MS = 120;
+export const KEY_REPEAT_MS = 140;
+export const PORT_INTERVAL = 500;
+export const RAW_CRATE_VALUE = 50;
+export const FORGED_INGOT_VALUE = 250;
 export const SHAKE_MS = 150;
 export const COLORS = ['#00D2FF', '#C054FF', '#00E676', '#FF3B6B'] as const;
 export const PALETTE = {
@@ -30,7 +37,7 @@ export const PHYSICS = {
   debrisGravity: 980, gateDebrisMinX: -440, gateDebrisMaxX: -240,
 } as const;
 export const LAYOUT = {
-  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: 30, gridY: 493, craneY: 162, hammerY: 82,
+  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: -25, gridY: 493, craneY: 74, hammerY: 74,
   lavaY: 605, lavaAmplitude: 8, gridPadding: 14, keelY: 545,
   dropXMin: BARGE_CENTER_X - (GRID_COLUMNS - 1) * CELL_SIZE / 2,
   dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,
@@ -53,4 +60,4 @@ export const BASE_CRUISE_SPEED = 110;
 export const SURGE_SECONDS = 2.5;
 export const SURGE_DISTANCE = 150;
 export const OVERDRIVE_SECONDS = 8;
-export const SLAG_GATE_INTERVAL = 350;
+export const SLAG_GATE_INTERVAL = 250;
