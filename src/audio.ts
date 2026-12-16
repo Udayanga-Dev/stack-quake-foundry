@@ -6,6 +6,12 @@ export class AudioSynth {
   public get isMuted(): boolean { return this.muted; }
   public setMuted(muted: boolean): void { this.muted = muted; }
   public toggleMuted(): boolean { this.muted = !this.muted; return this.muted; }
+  public async suspend(): Promise<void> { if (this.context?.state === 'running') await this.context.suspend(); }
+  public async resume(): Promise<void> { if (this.context?.state === 'suspended' && !document.hidden) await this.context.resume(); }
+  public async withAd<T>(play: () => Promise<T>): Promise<T> {
+    const wasMuted = this.muted; this.muted = true;
+    try { return await play(); } finally { this.muted = wasMuted; }
+  }
 
   public unlock(): void {
     if (typeof AudioContext === 'undefined') return;

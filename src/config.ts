@@ -47,3 +47,8 @@ export const VFX = {
 } as const;
 export const COLORS_UNLOCK_AT = [0, 0, 5, 10] as const;
 export const STORAGE_BEST_KEY = 'stack-quake-foundry-best';
+export const BASE_CRUISE_SPEED = 110;
+export const SURGE_SECONDS = 2.5;
+export const SURGE_DISTANCE = 150;
+export const OVERDRIVE_SECONDS = 8;
+export const SLAG_GATE_INTERVAL = 350;

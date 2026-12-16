@@ -3,8 +3,7 @@ import { GAME_HEIGHT, GAME_WIDTH, PALETTE } from './config';
 import { GameScene } from './gameScene';
 import { UiScene } from './uiScene';
 
-document.documentElement.style.cssText = 'margin:0;padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at center, #111628 0%, #05070D 100%);overflow:hidden;';
-document.body.style.cssText = 'margin:0;padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at center, #111628 0%, #05070D 100%);overflow:hidden;';
+import { audio } from './audio';
 
 const game = new Phaser.Game({
   type: Phaser.AUTO,
@@ -13,11 +12,14 @@ const game = new Phaser.Game({
   height: GAME_HEIGHT,
   backgroundColor: PALETTE.BG_OBSIDIAN,
   scene: [GameScene, UiScene],
-  scale: {
-    mode: Phaser.Scale.FIT,
-    autoCenter: Phaser.Scale.CENTER_BOTH,
-  },
-  render: { antialias: true, pixelArt: false },
+  scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.NO_CENTER },
+  render: { antialias: true, pixelArt: false, powerPreference: 'default' },
+  fps: { target: 60 },
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { game.loop.sleep(); void audio.suspend(); }
+  else { game.loop.wake(); void audio.resume(); }
 });
 
 export default game;
