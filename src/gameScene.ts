@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
-import { BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, LAYOUT, OVERDRIVE_SECONDS, PALETTE, PHYSICS, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, INPUT_BUFFER_MS, KEY_REPEAT_MS, LAYOUT, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { audio } from './audio';
-import { applyLandingImpulse, cellCenterX, findWeldClusters, settleBlocks, stepBarge, stepCruise, stepDebris, type Block, type BargeState, type DynamicDebris, weldBlocks } from './physics';
+import { applyLandingImpulse, cellCenterX, findWeldClusters, isForgedIngot, settleBlocks, stepBarge, stepCruise, stepDebris, type Block, type BargeState, type DynamicDebris, weldBlocks } from './physics';
 import { commercialBreak, gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
@@ -20,6 +20,11 @@ export class GameScene extends Phaser.Scene {
   private debrisPool: Phaser.GameObjects.Image[] = [];
   private ripplePool: RippleVisual[] = [];
   private lavaFront!: Phaser.GameObjects.TileSprite;
+  private farCanyonTile!: Phaser.GameObjects.TileSprite;
+  private midCanyonTile!: Phaser.GameObjects.TileSprite;
+  private nearCanyonTile!: Phaser.GameObjects.TileSprite;
+  private railTile!: Phaser.GameObjects.TileSprite;
+  private hearthGlow!: Phaser.GameObjects.Image;
   private lavaSplashEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private speedDipUntil = 0;
   private sinking = false;
@@ -32,6 +37,7 @@ export class GameScene extends Phaser.Scene {
   private rescuePrompt = false;
   private retries = 0;
   private nextGateAt = SLAG_GATE_INTERVAL;
+  private nextPortAt = PORT_INTERVAL;
   private gateX = -1000;
   private gateClearance = 5;
   private viewportWidth = GAME_WIDTH;
@@ -40,7 +46,10 @@ export class GameScene extends Phaser.Scene {
   private bargeX = BARGE_CENTER_X;
   private worldScale = 1;
   private lavaTile!: Phaser.GameObjects.TileSprite;
-  private cavernTile!: Phaser.GameObjects.TileSprite;
+  private laserTile!: Phaser.GameObjects.TileSprite;
+  private weldSeams: Phaser.GameObjects.Image[] = [];
+  private deliveryBeam?: Phaser.GameObjects.Rectangle;
+  private deliveryPort?: Phaser.GameObjects.Image;
   private gateVisual!: Phaser.GameObjects.Image;
   private bowSplash!: Phaser.GameObjects.Image;
   private surgeFlame!: Phaser.GameObjects.Image;
@@ -55,6 +64,10 @@ export class GameScene extends Phaser.Scene {
   private doubledScore = false;
   private craneX = BARGE_CENTER_X + CELL_SIZE / 2;
   private aimX = BARGE_CENTER_X + CELL_SIZE / 2;
+  private aimTargetX = BARGE_CENTER_X + CELL_SIZE / 2;
+  private heldAimDirection = 0;
+  private keyRepeatClock = 0;
+  private bufferedDropUntil = 0;
   private currentColor: string = COLORS[0];
   private hasValidWeld = false;
   private dropInProgress = false;
@@ -68,8 +81,6 @@ export class GameScene extends Phaser.Scene {
   private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private emberEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private steamEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
-  private weldGraphics!: Phaser.GameObjects.Graphics;
-  private laserGraphics!: Phaser.GameObjects.Graphics;
 
   public constructor() { super('GameScene'); }
 
@@ -79,22 +90,27 @@ export class GameScene extends Phaser.Scene {
     for (const event of ['smash', 'retry', 'revive', 'doubleScore', 'mute', 'requestHud']) this.events.off(event);
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
+    this.input.keyboard?.off('keyup', this.onKeyUp, this);
     this.blocks = []; this.barge = { angle: 0, angularVelocity: 0, y: 0, vy: 0 };
     this.debrisBodies = []; this.speedDipUntil = 0; this.sinking = false;
     this.started = false; this.gameOver = false;
     this.elapsed = 0; this.visualTime = 0; this.magmaBurstClock = 0; this.smashClock = 0;
     this.score = 0; this.totalWelds = 0; this.combo = 1; this.overdriveUntil = 0;
-    this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.nextGateAt = SLAG_GATE_INTERVAL; this.gateX = -1000;
+    this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.nextGateAt = SLAG_GATE_INTERVAL; this.nextPortAt = PORT_INTERVAL; this.gateX = -1000;
     this.buoyancy = PHYSICS.buoyancy; this.centerPull = PHYSICS.centerPull; this.cooldownScale = 1;
-    this.revived = false; this.doubledScore = false; this.aimX = BARGE_CENTER_X + CELL_SIZE / 2; this.craneX = BARGE_CENTER_X + CELL_SIZE / 2;
+    this.revived = false; this.doubledScore = false; this.aimX = BARGE_CENTER_X + CELL_SIZE / 2; this.aimTargetX = this.aimX; this.craneX = this.aimX;
+    this.heldAimDirection = 0; this.keyRepeatClock = 0; this.bufferedDropUntil = 0;
     this.currentColor = COLORS[0]; this.colorBag = []; this.hasValidWeld = false; this.dropInProgress = false;
     this.cameras.main.setBackgroundColor(PALETTE.BG_OBSIDIAN);
     this.cameras.main.setZoom(1); this.cameras.main.resetFX();
     try { this.best = Number(globalThis.localStorage?.getItem(STORAGE_BEST_KEY) ?? 0) || 0; } catch { this.best = 0; }
     this.createCraftTextures();
     this.bakeRiverTextures();
+    this.bakeCanyonTextures();
     this.drawFoundry();
-    this.cavernTile = this.add.tileSprite(0, 260, GAME_WIDTH, 520, 'cavern-parallax').setOrigin(0).setDepth(0).setAlpha(0.72);
+    this.farCanyonTile = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'canyon-far').setOrigin(0).setDepth(0);
+    this.midCanyonTile = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'canyon-mid').setOrigin(0).setDepth(1);
+    this.nearCanyonTile = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'canyon-near').setOrigin(0).setDepth(2);
     this.lavaTile = this.add.tileSprite(0, LAYOUT.lavaY, GAME_WIDTH, GAME_HEIGHT - LAYOUT.lavaY, 'lava-river').setOrigin(0).setDepth(2);
     this.lavaFront = this.add.tileSprite(0, LAYOUT.lavaY - 8, GAME_WIDTH, 42, 'lava-surface').setOrigin(0).setDepth(4);
     this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
@@ -112,14 +128,16 @@ export class GameScene extends Phaser.Scene {
     this.bargeVisual.add([this.bargeHull, this.surgeFlame]);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
-    this.weldGraphics = this.add.graphics().setDepth(8);
-    this.laserGraphics = this.add.graphics().setDepth(7);
+    this.laserTile = this.add.tileSprite(this.craneX, 150, 4, 0, 'laser-dots').setOrigin(.5, 0).setDepth(7).setBlendMode(Phaser.BlendModes.ADD);
     this.hammer = this.add.container(BARGE_CENTER_X, LAYOUT.hammerY).setDepth(8);
-    this.hammer.add(this.add.image(0, 0, 'hammer-press').setDisplaySize(680, 100));
+    this.hammer.add(this.add.image(0, 0, 'hammer-press').setDisplaySize(500, 74));
     this.bakeGateTexture();
     this.gateVisual = this.add.image(-1000, 290, 'slag-gate').setDepth(5).setVisible(false);
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(6).setVisible(false));
     this.ghostSprite = this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(5).setAlpha(0.34).setVisible(false);
+    this.weldSeams = Array.from({ length: 48 }, () => this.add.image(-1000, -1000, 'weld-seam').setBlendMode(Phaser.BlendModes.ADD).setDepth(8).setVisible(false));
+    this.deliveryPort = this.add.image(-1000, -1000, 'smelter-port').setDepth(5).setVisible(false);
+    this.deliveryBeam = this.add.rectangle(-1000, -1000, 12, 250, 0xffe066, .34).setBlendMode(Phaser.BlendModes.ADD).setDepth(7).setVisible(false);
     if (!this.textures.exists('foundry-spark')) {
       const spark = this.make.graphics({ x: 0, y: 0 });
       spark.fillStyle(0xffffff, 1).fillCircle(4, 4, 4); spark.generateTexture('foundry-spark', 8, 8); spark.destroy();
@@ -161,46 +179,30 @@ export class GameScene extends Phaser.Scene {
     this.events.on('mute', () => { audio.toggleMuted(); this.emitHud(); });
     this.events.on('requestHud', () => this.emitHud());
     this.input.keyboard?.on('keydown', this.onKeyDown, this);
+    this.input.keyboard?.on('keyup', this.onKeyUp, this);
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (pointer.y < LAYOUT.lavaY && !this.gameOver) this.aimX = this.snapAim(pointer.x);
+      if (pointer.y >= 145 && pointer.y < this.viewportHeight - 120 && !this.gameOver) this.aimTargetX = this.snapAim(pointer.x);
     });
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       audio.unlock();
       if (this.gameOver) return;
       if (pointer.button === 2) { this.smash(); return; }
-      if (pointer.y >= 70 && pointer.y < this.viewportHeight - 90) {
-        this.aimX = this.snapAim(pointer.x);
-        this.craneX = this.aimX;
+      if (pointer.y >= 145 && pointer.y < this.viewportHeight - 120) {
+        this.aimTargetX = this.snapAim(pointer.x); this.aimX = this.aimTargetX;
+        this.craneX = this.aimTargetX;
         this.beginRun();
-        if (!pointer.wasTouch) this.dropBlock();
+        this.dropBlock();
       }
     });
-    this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => { if (pointer.wasTouch && !this.gameOver && pointer.y < this.viewportHeight - 90) this.dropBlock(); });
     this.input.mouse?.disableContextMenu();
     this.renderWorld();
     this.emitHud();
   }
 
   private drawFoundry(): void {
-    const bg = this.add.graphics();
-    bg.fillStyle(0x090c15, 1).fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    this.add.image(120, 302.5, 'furnace-wall').setDisplaySize(240, 605).setDepth(0);
-    this.add.image(1160, 302.5, 'furnace-wall').setFlipX(true).setDisplaySize(240, 605).setDepth(0);
-    this.add.image(BARGE_CENTER_X, 420, 'hearth-glow').setDisplaySize(960, 620).setBlendMode(Phaser.BlendModes.ADD).setDepth(1);
-    bg.lineStyle(18, 0x273447, 1).lineBetween(0, 162, GAME_WIDTH, 162);
-    bg.lineStyle(6, 0x9aaabd, .95).lineBetween(0, 154, GAME_WIDTH, 154);
-    bg.lineStyle(3, 0xe4edf7, .85).lineBetween(0, 150, GAME_WIDTH, 150);
-    bg.lineStyle(10, 0x111923, 1).lineBetween(0, 172, GAME_WIDTH, 172);
-    bg.fillStyle(0x68798d, 1).fillRect(0, 140, 24, 34).fillRect(GAME_WIDTH - 24, 140, 24, 34);
-    bg.lineStyle(2, 0x35465b, 1).lineBetween(0, 182, GAME_WIDTH, 182);
-    for (const x of [286, 994]) {
-      bg.fillStyle(0x394554, 1).fillRoundedRect(x - 18, 505, 36, 34, 5);
-      bg.fillStyle(0xff4d1a, 0.95).fillTriangle(x - 12, 539, x + 12, 539, x, 605);
-      bg.fillStyle(0xffd166, 0.7).fillTriangle(x - 5, 543, x + 5, 543, x, 601);
-      for (const ry of [514, 530]) bg.fillStyle(0xb8c4d2, 0.8).fillCircle(x - 11, ry, 2).fillCircle(x + 11, ry, 2);
-    }
-  }
-  private createCraftTextures(): void {
+    this.hearthGlow = this.add.image(this.viewportWidth / 2, this.viewportHeight * .61, 'hearth-glow').setDisplaySize(this.viewportWidth * .9, this.viewportHeight * .86).setBlendMode(Phaser.BlendModes.ADD).setDepth(2.5);
+    this.railTile = this.add.tileSprite(0, 64, this.viewportWidth, 20, 'gantry-rail').setOrigin(0).setDepth(4);
+  }  private createCraftTextures(): void {
     for (let index = 0; index < COLORS.length; index += 1) {
       const color = COLORS[index], key = `block-${color}`;
       this.bakeCanvasTexture(key, BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => {
@@ -229,6 +231,12 @@ export class GameScene extends Phaser.Scene {
         this.drawBlockEmblem(ctx, index, color);
       });
     }
+    for (const color of COLORS) this.bakeCanvasTexture(`ingot-${color}`, BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => {
+      ctx.shadowColor = '#ffe066'; ctx.shadowBlur = 12; this.roundedPath(ctx, 2, 2, BLOCK_WIDTH - 4, BLOCK_HEIGHT - 4, 7); ctx.fillStyle = '#d7a938'; ctx.fill(); ctx.shadowBlur = 0;
+      this.roundedPath(ctx, 6, 5, BLOCK_WIDTH - 12, BLOCK_HEIGHT - 10, 5); const metal = ctx.createLinearGradient(0, 5, 0, BLOCK_HEIGHT - 5); metal.addColorStop(0, '#fff1a8'); metal.addColorStop(.28, color); metal.addColorStop(.62, '#344054'); metal.addColorStop(1, '#c78e20'); ctx.fillStyle = metal; ctx.fill();
+      ctx.strokeStyle = 'rgba(255,248,205,.95)'; ctx.lineWidth = 2; ctx.strokeRect(7, 6, BLOCK_WIDTH - 14, BLOCK_HEIGHT - 12);
+      ctx.fillStyle = '#fff2aa'; for (const x of [11, BLOCK_WIDTH - 11]) { ctx.beginPath(); ctx.arc(x, 10, 2, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(x, BLOCK_HEIGHT - 10, 2, 0, Math.PI * 2); ctx.fill(); }
+    });
     this.bakeCanvasTexture('barge-hull', LAYOUT.bargeWidth, LAYOUT.bargeHeight, (ctx) => {
       const hull = ctx.createLinearGradient(0, 34, 0, 128); hull.addColorStop(0, '#62758b'); hull.addColorStop(.16, '#27364a'); hull.addColorStop(.52, '#101826'); hull.addColorStop(1, '#03070d');
       ctx.shadowColor = '#ff4d00'; ctx.shadowBlur = 20; ctx.fillStyle = hull;
@@ -269,14 +277,6 @@ export class GameScene extends Phaser.Scene {
       }
       for (const x of [128, 552]) { ctx.fillStyle = '#FF6B20'; ctx.beginPath(); ctx.arc(x, 52, 4, 0, Math.PI * 2); ctx.fill(); }
     });
-    this.bakeCanvasTexture('furnace-wall', 240, 605, (ctx) => {
-      const wall = ctx.createLinearGradient(0, 0, 240, 0); wall.addColorStop(0, '#050914'); wall.addColorStop(0.18, '#1B273B'); wall.addColorStop(0.52, '#10192A'); wall.addColorStop(0.9, '#26334A'); wall.addColorStop(1, '#080D19'); ctx.fillStyle = wall; ctx.fillRect(0, 0, 240, 605);
-      for (let y = 20; y < 605; y += 52) {
-        ctx.fillStyle = '#26364D'; ctx.fillRect(30, y, 180, 7); ctx.fillStyle = '#080D18'; ctx.fillRect(30, y + 8, 180, 5);
-        for (const x of [40, 200]) { ctx.fillStyle = '#CFDDF0'; ctx.beginPath(); ctx.arc(x, y + 3, 3, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#66778E'; ctx.beginPath(); ctx.arc(x - 1, y + 2, 1, 0, Math.PI * 2); ctx.fill(); }
-      }
-      const edge = ctx.createLinearGradient(210, 0, 240, 0); edge.addColorStop(0, 'rgba(255,85,0,0)'); edge.addColorStop(1, 'rgba(255,100,12,.32)'); ctx.fillStyle = edge; ctx.fillRect(205, 0, 35, 605);
-    });
     this.bakeCanvasTexture('hearth-glow', 960, 620, (ctx) => {
       const glow = ctx.createRadialGradient(480, 390, 18, 480, 390, 470);
       glow.addColorStop(0, 'rgba(255,85,0,.28)'); glow.addColorStop(0.52, 'rgba(255,158,0,.12)'); glow.addColorStop(1, 'rgba(255,158,0,0)');
@@ -310,27 +310,34 @@ export class GameScene extends Phaser.Scene {
       for (let x = 0; x <= 512; x += 8) ctx.lineTo(x, 9 + Math.sin(x * .028) * 5 + Math.sin(x * .071) * 3);
       ctx.stroke();
     });
-    this.bakeCanvasTexture('cavern-parallax', 512, 520, (ctx) => {
-      const haze = ctx.createLinearGradient(0, 0, 0, 520); haze.addColorStop(0, '#101521'); haze.addColorStop(.5, '#202332'); haze.addColorStop(1, '#15131b'); ctx.fillStyle = haze; ctx.fillRect(0, 0, 512, 520);
-      ctx.fillStyle = 'rgba(114,125,145,.10)';
-      for (let layer = 0; layer < 3; layer++) {
-        const base = 235 + layer * 72;
-        ctx.beginPath(); ctx.moveTo(0, 0);
-        for (let x = 0; x <= 512; x += 32) { const y = base + Math.sin((x + layer * 41) * .018) * 24 + Math.sin(x * .043) * 11; ctx.lineTo(x, y); }
-        ctx.lineTo(512, 520); ctx.lineTo(0, 520); ctx.closePath(); ctx.fill();
+  }
+  private bakeCanyonTextures(): void {
+    this.bakeCanvasTexture('canyon-far', 512, 720, (ctx) => {
+      const mist = ctx.createLinearGradient(0, 150, 0, 720); mist.addColorStop(0, 'rgba(21,27,40,.35)'); mist.addColorStop(1, 'rgba(21,27,40,.92)'); ctx.fillStyle = mist; ctx.fillRect(0, 0, 512, 720);
+      for (let i = -1; i < 5; i++) {
+        const x = i * 128 + 5, w = 118, top = 245 + ((i + 1) % 2) * 34;
+        ctx.fillStyle = '#151B28'; ctx.beginPath(); ctx.moveTo(x, 720); ctx.lineTo(x, top + 44); ctx.quadraticCurveTo(x + 12, top, x + w / 2, top); ctx.quadraticCurveTo(x + w - 12, top, x + w, top + 44); ctx.lineTo(x + w, 720); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,85,0,.32)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x + 5, top + 46); ctx.quadraticCurveTo(x + 14, top + 5, x + w / 2, top + 4); ctx.quadraticCurveTo(x + w - 14, top + 5, x + w - 5, top + 46); ctx.stroke();
+        const fall = ctx.createLinearGradient(0, top + 70, 0, 680); fall.addColorStop(0, 'rgba(255,85,0,.48)'); fall.addColorStop(1, 'rgba(255,85,0,0)'); ctx.fillStyle = fall; ctx.fillRect(x + w / 2 - 3, top + 70, 6, 390);
       }
-      for (let i = 0; i < 10; i++) {
-        const x = i * 58 - 12, width = 20 + (i % 3) * 9, length = 62 + (i * 31) % 100;
-        ctx.fillStyle = i % 2 ? 'rgba(16,22,34,.92)' : 'rgba(24,29,42,.9)';
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + width, 0); ctx.lineTo(x + width * .72, length * .72); ctx.lineTo(x + width * .42, length); ctx.lineTo(x + width * .2, length * .6); ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,112,28,.27)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x + width * .2, length * .6); ctx.lineTo(x + width * .42, length); ctx.lineTo(x + width * .72, length * .72); ctx.stroke();
-      }
-      for (let i = 0; i < 8; i++) {
-        const x = i * 74 - 20, y = 340 + (i % 3) * 26;
-        ctx.fillStyle = 'rgba(10,15,25,.9)'; ctx.beginPath(); ctx.moveTo(x, 520); ctx.lineTo(x, y + 30); ctx.lineTo(x + 16, y); ctx.lineTo(x + 34, y + 22); ctx.lineTo(x + 52, 520); ctx.closePath(); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,91,20,.25)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(x + 16, y); ctx.lineTo(x + 34, y + 22); ctx.stroke();
-      }
-      const glow = ctx.createRadialGradient(256, 430, 12, 256, 430, 330); glow.addColorStop(0, 'rgba(255,90,0,.25)'); glow.addColorStop(.45, 'rgba(255,90,0,.10)'); glow.addColorStop(1, 'rgba(255,90,0,0)'); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = glow; ctx.fillRect(0, 0, 512, 520); ctx.globalCompositeOperation = 'source-over';
+    });
+    this.bakeCanvasTexture('canyon-mid', 512, 720, (ctx) => {
+      ctx.fillStyle = '#0E131D'; ctx.beginPath(); ctx.moveTo(0, 720);
+      for (let x = 0; x <= 512; x += 8) { const y = 480 + Math.sin(x * Math.PI * 2 / 512 * 2) * 42 + Math.sin(x * Math.PI * 2 / 512 * 7) * 28 + Math.sin(x * Math.PI * 2 / 512 * 17) * 12; ctx.lineTo(x, y); }
+      ctx.lineTo(512, 720); ctx.closePath(); ctx.fill();
+      for (let i = -1; i < 10; i++) { const x = i * 64 + 32, h = 90 + ((i + 4) % 4) * 34, w = 24; ctx.fillStyle = '#0E131D'; ctx.beginPath(); ctx.moveTo(x - w, 720); ctx.lineTo(x, 720 - h); ctx.lineTo(x + w, 720); ctx.closePath(); ctx.fill(); }
+    });
+    this.bakeCanvasTexture('canyon-near', 512, 720, (ctx) => {
+      ctx.fillStyle = '#080B11';
+      for (let i = -1; i < 10; i++) { const x = i * 64 + 8, w = 38, top = 330 + ((i + 4) % 4) * 55; ctx.beginPath(); ctx.moveTo(x, 720); ctx.lineTo(x - 6, top + 48); ctx.lineTo(x + w * .28, top); ctx.lineTo(x + w * .62, top + 34); ctx.lineTo(x + w + 8, 720); ctx.closePath(); ctx.fill(); }
+    });
+    this.bakeCanvasTexture('gantry-rail', 128, 20, (ctx) => {
+      const steel = ctx.createLinearGradient(0, 0, 0, 20); steel.addColorStop(0, '#d8e4ef'); steel.addColorStop(.2, '#52657b'); steel.addColorStop(.55, '#172333'); steel.addColorStop(1, '#8998a8'); ctx.fillStyle = steel; ctx.fillRect(0, 2, 128, 16); ctx.fillStyle = '#ffb800'; ctx.fillRect(0, 18, 128, 2); ctx.fillStyle = '#e8f1fb'; ctx.fillRect(0, 2, 128, 2); for (let x = 8; x < 128; x += 32) { ctx.fillStyle = '#243348'; ctx.fillRect(x, 5, 5, 8); }
+    });
+    this.bakeCanvasTexture('laser-dots', 8, 16, (ctx) => { ctx.fillStyle = 'rgba(219,250,255,.9)'; ctx.fillRect(3, 0, 2, 8); });
+    this.bakeCanvasTexture('weld-seam', 64, 10, (ctx) => { const g = ctx.createLinearGradient(0, 0, 0, 10); g.addColorStop(0, 'rgba(255,224,102,0)'); g.addColorStop(.5, '#fff7cc'); g.addColorStop(1, 'rgba(255,224,102,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 64, 10); });
+    this.bakeCanvasTexture('smelter-port', 320, 170, (ctx) => {
+      ctx.fillStyle = '#141d2b'; ctx.fillRect(20, 8, 280, 32); ctx.fillStyle = '#aebdce'; ctx.fillRect(28, 8, 264, 5); ctx.fillStyle = '#27384c'; ctx.fillRect(38, 40, 18, 120); ctx.fillRect(264, 40, 18, 120); ctx.fillStyle = '#ffb800'; ctx.fillRect(28, 156, 264, 5); ctx.fillStyle = '#ffe066'; ctx.fillRect(146, 40, 28, 10);
     });
   }
   private bakeGateTexture(): void {
@@ -338,6 +345,8 @@ export class GameScene extends Phaser.Scene {
       ctx.shadowColor = '#ffb800'; ctx.shadowBlur = 20; ctx.fillStyle = '#30323b'; ctx.fillRect(0, 4, 500, 36); ctx.shadowBlur = 0;
       ctx.fillStyle = '#ffb800'; ctx.fillRect(0, 38, 500, 5); ctx.fillStyle = '#ffd166';
       for (let x = 5; x < 500; x += 28) { ctx.beginPath(); ctx.moveTo(x, 43); ctx.lineTo(x + 15, 43); ctx.lineTo(x + 7, 58); ctx.closePath(); ctx.fill(); }
+      ctx.setLineDash([8, 8]); ctx.strokeStyle = 'rgba(255,70,35,.95)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(20, 80); ctx.lineTo(480, 80); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#fff0a8'; ctx.fillRect(16, 76, 5, 8); ctx.fillRect(479, 76, 5, 8);
       ctx.fillStyle = '#171d27'; ctx.fillRect(0, 0, 20, 150); ctx.fillRect(480, 0, 20, 150);
     });
   }
@@ -346,18 +355,22 @@ export class GameScene extends Phaser.Scene {
     const narrow = width < height * 0.78;
     this.bargeX = narrow ? width * 0.5 : width * 0.38;
     this.worldScale = narrow ? Math.min(1, width / 650) : Math.min(1, height / 720);
-    this.aimX = this.bargeX + cellCenterX(4); this.craneX = this.aimX;
+    this.aimX = this.bargeX + cellCenterX(4); this.aimTargetX = this.aimX; this.craneX = this.aimX;
     const riverY = Math.min(height - 118, Math.max(height * 0.76, 300));
     this.riverSurfaceY = riverY;
     const boatY = riverY - 24;
     this.barge.y = boatY;
     this.bargeVisual?.setPosition(this.bargeX, boatY).setScale(this.worldScale);
+    this.hearthGlow?.setPosition(width / 2, height * .61).setDisplaySize(width * .9, height * .86);
     this.lavaTile?.setPosition(0, riverY).setSize(width, Math.max(60, height - riverY));
     this.lavaFront?.setPosition(0, riverY - 8).setSize(width, 42);
     this.bowSplash?.setPosition(this.bargeX + this.worldScale * LAYOUT.bargeWidth * .47, boatY + 9).setScale(this.worldScale);
-    this.cavernTile?.setSize(width, riverY);
-    this.hammer?.setPosition(this.bargeX, Math.max(64, height * 0.11)).setScale(Math.min(1, width / 900));
-    this.crane?.setY(162);
+    this.farCanyonTile?.setSize(width, height);
+    this.midCanyonTile?.setSize(width, height);
+    this.nearCanyonTile?.setSize(width, height);
+    this.railTile?.setSize(width, 20);
+    this.hammer?.setPosition(this.craneX, LAYOUT.hammerY).setScale(Math.min(1, width / 900));
+    this.crane?.setY(LAYOUT.craneY);
     if (this.gateVisual?.active) this.gateVisual.setY(riverY - 240);
     this.cameras.main.setViewport(0, 0, width, height);
   }
@@ -410,10 +423,20 @@ export class GameScene extends Phaser.Scene {
     audio.unlock();
     if (this.gameOver) { if (event.code === 'Space' || event.code === 'Enter') this.retry(); return; }
     if (event.code === 'KeyM') { this.events.emit('mute'); return; }
-    if (event.code === 'ArrowLeft' || event.code === 'KeyA') { this.beginRun(); this.aimX = this.snapAim(this.aimX - CELL_SIZE); }
-    if (event.code === 'ArrowRight' || event.code === 'KeyD') { this.beginRun(); this.aimX = this.snapAim(this.aimX + CELL_SIZE); }
+    if (event.repeat) return;
+    if (event.code === 'ArrowLeft' || event.code === 'KeyA') { this.beginRun(); this.heldAimDirection = -1; this.keyRepeatClock = 0; this.stepAimColumn(-1); }
+    if (event.code === 'ArrowRight' || event.code === 'KeyD') { this.beginRun(); this.heldAimDirection = 1; this.keyRepeatClock = 0; this.stepAimColumn(1); }
     if (event.code === 'ArrowDown' || event.code === 'KeyS') { this.beginRun(); this.dropBlock(); }
-    if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'KeyW') this.smash();
+    if (event.code === 'Space') this.smash();
+  }
+  private onKeyUp(event: KeyboardEvent): void {
+    if ((event.code === 'ArrowLeft' || event.code === 'KeyA') && this.heldAimDirection < 0) this.heldAimDirection = 0;
+    if ((event.code === 'ArrowRight' || event.code === 'KeyD') && this.heldAimDirection > 0) this.heldAimDirection = 0;
+  }
+  private stepAimColumn(direction: number): void {
+    const column = this.targetColumn();
+    const next = Phaser.Math.Clamp(column + direction, 0, GRID_COLUMNS - 1);
+    this.aimTargetX = this.bargeX + cellCenterX(next);
   }
   private snapAim(x: number): number {
     const col = Phaser.Math.Clamp(Math.round((x - this.bargeX) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
@@ -425,7 +448,8 @@ export class GameScene extends Phaser.Scene {
     return this.colorBag.pop() ?? unlocked[0];
   }
   private dropBlock(): void {
-    if (this.gameOver || this.dropInProgress) return;
+    if (this.gameOver) return;
+    if (this.dropInProgress) { this.bufferedDropUntil = Date.now() + INPUT_BUFFER_MS; return; }
     if (!this.started) { this.started = true; gameplayStart(); }
     const col = this.targetColumn();
     const row = this.blocks.filter((block) => block.col === col).length;
@@ -435,14 +459,18 @@ export class GameScene extends Phaser.Scene {
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
     const landed = this.worldBlockPosition({ col, row });
     const impactMomentum = PHYSICS.standardMass * Math.max(240, (this.viewportHeight - landed.y) / .25);
-    const falling = this.add.image(this.craneX, LAYOUT.craneY + 51, `block-${color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10);
+    const falling = this.add.image(landed.x, LAYOUT.craneY + 51, `block-${color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10);
     this.dropInProgress = true;
-    this.currentColor = this.chooseColor(); this.drawCrane(); this.renderWorld(); this.emitHud();
-    this.tweens.add({ targets: falling, x: landed.x, y: landed.y, duration: 250, ease: 'Quad.In', onComplete: () => {
+    this.score += RAW_CRATE_VALUE;
+    this.currentColor = this.chooseColor(); this.time.delayedCall(100, () => this.drawCrane()); this.renderWorld(); this.emitHud();
+    const dropDistance = Phaser.Math.Distance.Between(landed.x, LAYOUT.craneY + 51, landed.x, landed.y);
+    const dropDuration = Math.min(DROP_DURATION_MS, Math.max(90, Math.sqrt(2 * dropDistance / DROP_ACCELERATION) * 1000));
+    this.tweens.add({ targets: falling, x: landed.x, y: landed.y, duration: dropDuration, ease: 'Quad.In', onComplete: () => {
       falling.destroy(); this.dropInProgress = false;
       applyLandingImpulse(this.barge, impactMomentum, col);
       this.spawnLavaSplash(landed.x, this.riverSurfaceY - 8, 10);
       audio.land(); this.renderWorld(); this.emitHud();
+      if (this.bufferedDropUntil >= Date.now()) { this.bufferedDropUntil = 0; this.dropBlock(); }
     } });
   }
   private smash(): void {
@@ -463,7 +491,7 @@ export class GameScene extends Phaser.Scene {
         this.totalWelds += 1;
         if (this.totalWelds > 0 && this.totalWelds % 5 === 0) this.activateOverdrive();
       }
-      const scoreGain = 100 * result.blocksWelded * this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
+      const scoreGain = FORGED_INGOT_VALUE * result.clusters.length * this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
       this.score += scoreGain;
       this.surgeUntil = this.elapsed + SURGE_SECONDS;
       this.distanceMeters += SURGE_DISTANCE;
@@ -569,7 +597,7 @@ export class GameScene extends Phaser.Scene {
   }
   private advanceGate(delta: number): void {
     if (this.distanceMeters >= this.nextGateAt && this.gateX < -500) {
-      this.gateClearance = Phaser.Math.Between(4, 6); this.gateX = this.viewportWidth + 150; this.nextGateAt += SLAG_GATE_INTERVAL;
+      this.gateClearance = Phaser.Math.Between(3, 5); this.gateX = this.viewportWidth + 150; this.nextGateAt += PORT_INTERVAL;
       this.gateVisual.setVisible(true);
     }
     if (this.gateX > -500) {
@@ -578,16 +606,16 @@ export class GameScene extends Phaser.Scene {
       const remaining = Math.max(0, (this.gateX - this.bargeX) / (this.cruiseSpeed * 2.1) * this.cruiseSpeed * .12);
       this.scene.get('UiScene')?.events.emit('gate', this.gateClearance, remaining);
       if (this.gateX <= this.bargeX && this.gateX > this.bargeX - 40) {
-        const height = Math.max(0, ...this.blocks.map((block) => block.row + 1));
+        const height = Math.max(0, ...this.blocks.filter((block) => !isForgedIngot(block)).map((block) => block.row + 1));
         if (height > this.gateClearance && this.elapsed > this.invulnerableUntil) {
-          const sheared = this.blocks.filter((block) => block.row >= this.gateClearance);
+          const sheared = this.blocks.filter((block) => !isForgedIngot(block) && block.row >= this.gateClearance);
           const struckColumns = new Set(sheared.map((block) => block.col));
           const cut = sheared.length;
           for (const block of sheared) {
             const position = this.worldBlockPosition(block);
             this.launchDebris(block, position, Phaser.Math.Between(PHYSICS.gateDebrisMinX, PHYSICS.gateDebrisMaxX), Phaser.Math.Between(-180, -90), Phaser.Math.FloatBetween(-6, 6));
           }
-          this.blocks = this.blocks.filter((block) => !struckColumns.has(block.col) || block.row < this.gateClearance);
+          this.blocks = this.blocks.filter((block) => isForgedIngot(block) || !struckColumns.has(block.col) || block.row < this.gateClearance);
           this.settleAndRecount();
           this.barge.angularVelocity -= Phaser.Math.DegToRad(14) * (this.barge.angle >= 0 ? 1 : -1);
           this.speedDipUntil = this.elapsed + .85;
@@ -599,15 +627,46 @@ export class GameScene extends Phaser.Scene {
       }
     }
   }
+  private deliverAtSmelterPort(): void {
+    const portNumber = Math.round(this.nextPortAt / PORT_INTERVAL);
+    this.nextPortAt += PORT_INTERVAL;
+    this.deliveryPort?.setPosition(this.bargeX, (this.barge.y ?? this.riverSurfaceY - 24) - 190).setVisible(true);
+    this.deliveryBeam?.setPosition(this.bargeX - LAYOUT.bargeWidth * this.worldScale * .42, (this.barge.y ?? this.riverSurfaceY - 24) - 30).setVisible(true);
+    if (this.deliveryBeam) this.tweens.add({ targets: this.deliveryBeam, x: this.bargeX + LAYOUT.bargeWidth * this.worldScale * .42, duration: 600, ease: 'Sine.InOut' });
+    this.events.emit('port', portNumber);
+    this.barge.angularVelocity = 0;
+    this.tweens.killTweensOf(this.barge);
+    this.tweens.add({ targets: this.barge, angle: 0, duration: 750, ease: 'Cubic.Out' });
+    const cargo = this.blocks.filter(isForgedIngot).sort((a, b) => b.row - a.row);
+    cargo.forEach((block, index) => this.time.delayedCall(index * 110, () => {
+      const currentIndex = this.blocks.indexOf(block);
+      if (currentIndex < 0) return;
+      const position = this.worldBlockPosition(block);
+      this.blocks.splice(currentIndex, 1); settleBlocks(this.blocks);
+      const payout = 500 * (index + 1);
+      this.score += payout;
+      audio.delivery(index);
+      this.sparkEmitter.explode(12, position.x, position.y);
+      this.scene.get('UiScene')?.events.emit('portCash', payout, index + 1);
+      this.renderWorld(); this.emitHud();
+    }));
+    const hideDelay = Math.max(650, cargo.length * 110 + 200);
+    this.time.delayedCall(hideDelay, () => { this.deliveryPort?.setVisible(false); this.deliveryBeam?.setVisible(false); });
+  }
   private emitHud(): void {
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
-    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, distance: this.distanceMeters, speed: this.cruiseSpeed, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld });
+    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, distance: this.distanceMeters, speed: this.cruiseSpeed, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld, nextPort: this.nextPortAt, portProgress: 1 - (this.nextPortAt - this.distanceMeters) / PORT_INTERVAL });
     this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld);
   }
 
   public update(_time: number, deltaMs: number): void {
     const delta = Math.min(deltaMs / 1000, 0.05);
     this.visualTime += delta;
+    this.aimX += (this.aimTargetX - this.aimX) * .42;
+    if (this.heldAimDirection) {
+      this.keyRepeatClock += delta * 1000;
+      while (this.keyRepeatClock >= KEY_REPEAT_MS) { this.keyRepeatClock -= KEY_REPEAT_MS; this.stepAimColumn(this.heldAimDirection); }
+    }
     this.stepDebrisWorld(delta);
     if (this.gameOver) {
       if (this.sinking) { this.barge.y = (this.barge.y ?? this.riverSurfaceY - 24) + 36 * delta; this.bargeVisual.setAlpha(Math.max(.2, this.bargeVisual.alpha - delta * .18)); }
@@ -620,6 +679,7 @@ export class GameScene extends Phaser.Scene {
       const cruise = { distanceMeters: this.distanceMeters, speed: this.cruiseSpeed };
       stepCruise(cruise, delta, overdrive, surge, this.elapsed < this.speedDipUntil ? .48 : 1);
       this.distanceMeters = cruise.distanceMeters; this.cruiseSpeed = cruise.speed;
+      while (this.distanceMeters >= this.nextPortAt) this.deliverAtSmelterPort();
     }
     stepBarge(this.barge, this.blocks, delta, this.buoyancy, this.visualTime, this.riverSurfaceY - 24);
     if (overdrive || surge) {
@@ -655,8 +715,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   private renderWorld(): void {
-    this.lavaTile.tilePositionX += this.cruiseSpeed * .013; this.cavernTile.tilePositionX += this.cruiseSpeed * .003;
+    this.lavaTile.tilePositionX += this.cruiseSpeed * .013;
     this.lavaFront.tilePositionX += this.cruiseSpeed * .018;
+    this.farCanyonTile.tilePositionX += this.cruiseSpeed * .00045;
+    this.midCanyonTile.tilePositionX += this.cruiseSpeed * .00105;
+    this.nearCanyonTile.tilePositionX += this.cruiseSpeed * .00195;
     const boatY = this.barge.y ?? this.riverSurfaceY - 24;
     this.bargeVisual.setPosition(this.bargeX, boatY).setRotation(this.barge.angle);
     this.bowSplash.setPosition(this.bargeX + this.worldScale * LAYOUT.bargeWidth * .47, boatY + 8 + Math.sin(this.visualTime * 8) * 3).setRotation(this.barge.angle).setScale(this.worldScale).setAlpha(.58 + Math.sin(this.visualTime * 8) * .25);
@@ -664,53 +727,49 @@ export class GameScene extends Phaser.Scene {
     this.surgeFlame.setVisible(surgeActive).setAlpha(.75 + Math.sin(this.visualTime * 20) * .22);
     this.bargeVisual.setDepth(3);
     const targetCol = this.targetColumn();
-    const ghostRow = this.blocks.filter((block) => block.col === targetCol).length;
-    const ghostLocalX = cellCenterX(targetCol), ghostLocalY = LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - ghostRow * BLOCK_ROW_STEP;
-    const ghostPosition = this.worldPosition(ghostLocalX, ghostLocalY);
-    this.craneX = ghostPosition.x;
-    this.crane.setX(this.craneX);
+    const ghostRow = Math.max(0, ...this.blocks.filter((block) => block.col === targetCol).map((block) => block.row + 1));
+    const deckSurfaceY = -LAYOUT.bargeHeight / 2 + 43;
+    const ghostPosition = this.worldPosition(cellCenterX(targetCol), deckSurfaceY - BLOCK_HEIGHT / 2 - ghostRow * BLOCK_ROW_STEP);
+    this.craneX += (ghostPosition.x - this.craneX) * .42;
+    this.crane.setPosition(this.craneX, LAYOUT.craneY);
+    this.hammer.setX(this.craneX);
     this.blockSprites.forEach((sprite, index) => sprite.setVisible(index < this.blocks.length - (this.dropInProgress ? 1 : 0)));
     this.blocks.forEach((block, index) => {
       if (this.dropInProgress && index === this.blocks.length - 1) return;
-      const localX = cellCenterX(block.col);
-      const localY = LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - block.row * BLOCK_ROW_STEP;
-      const position = this.worldPosition(localX, localY);
-      const { x, y } = position;
-      const image = this.blockSprites[index]; image.setTexture(`block-${block.color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(x, y).setRotation(this.barge.angle).setVisible(true);
+      const position = this.worldBlockPosition(block);
+      const sprite = this.blockSprites[index];
+      sprite.setTexture(isForgedIngot(block) ? `ingot-${block.color}` : `block-${block.color}`)
+        .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale * (isForgedIngot(block) ? .72 : 1))
+        .setPosition(position.x, position.y).setRotation(this.barge.angle).setVisible(true);
     });
     this.ghostSprite.setTexture(`block-${this.currentColor}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(ghostPosition.x, ghostPosition.y).setRotation(this.barge.angle).setVisible(true);
-    this.laserGraphics.clear();
-    this.laserGraphics.lineStyle(2, 0xdffaff, .72);
-    for (let y = 184; y < ghostPosition.y - 5; y += 12) this.laserGraphics.lineBetween(this.craneX, y, this.craneX, Math.min(y + 5, ghostPosition.y - 5));
-    this.weldGraphics.clear();
+    const beamLength = Math.max(0, ghostPosition.y - (LAYOUT.craneY + 12));
+    this.laserTile.setPosition(this.craneX, LAYOUT.craneY + 12).setSize(3, beamLength).setVisible(beamLength > 0);
+    let seamCount = 0;
     if (this.hasValidWeld) {
-      const pulse = .65 + .35 * Math.sin(this.visualTime * 8);
-      for (const cluster of findWeldClusters(this.blocks)) for (const block of cluster) {
-        for (const next of cluster) if ((block.col + 1 === next.col && block.row === next.row) || (block.row + 1 === next.row && block.col === next.col)) {
-          const horizontal = block.row === next.row;
-          const midCol = (block.col + next.col) / 2;
-          const midRow = (block.row + next.row) / 2;
-          const seamCenterY = LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * (horizontal ? block.row : midRow);
-          const seamA = horizontal
-            ? this.worldPosition(cellCenterX(midCol), seamCenterY - BLOCK_HEIGHT * .38)
-            : this.worldPosition(cellCenterX(block.col) - BLOCK_WIDTH * .38, seamCenterY);
-          const seamB = horizontal
-            ? this.worldPosition(cellCenterX(midCol), seamCenterY + BLOCK_HEIGHT * .38)
-            : this.worldPosition(cellCenterX(block.col) + BLOCK_WIDTH * .38, seamCenterY);
-          this.weldGraphics.lineStyle(8 * this.worldScale, 0xffe066, .3 * pulse).lineBetween(seamA.x, seamA.y, seamB.x, seamB.y);
-          this.weldGraphics.lineStyle(3 * this.worldScale, 0xfff7cc, pulse).lineBetween(seamA.x, seamA.y, seamB.x, seamB.y);
-        }
+      const pulse = .72 + .28 * Math.sin(this.visualTime * 8);
+      for (const cluster of findWeldClusters(this.blocks)) for (const block of cluster) for (const next of cluster) {
+        if (!((block.col + 1 === next.col && block.row === next.row) || (block.row + 1 === next.row && block.col === next.col))) continue;
+        const horizontal = block.row === next.row, midCol = (block.col + next.col) / 2, midRow = (block.row + next.row) / 2;
+        const center = horizontal
+          ? this.worldPosition(cellCenterX(midCol), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * block.row)
+          : this.worldPosition(cellCenterX(block.col), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * midRow);
+        const seam = this.weldSeams[seamCount++];
+        seam.setPosition(center.x, center.y).setRotation(this.barge.angle + (horizontal ? Math.PI / 2 : 0))
+          .setDisplaySize((horizontal ? BLOCK_HEIGHT : BLOCK_WIDTH) * this.worldScale * .78, 8 * this.worldScale)
+          .setAlpha(pulse).setVisible(true);
       }
     }
+    for (let index = seamCount; index < this.weldSeams.length; index += 1) this.weldSeams[index].setVisible(false);
     this.lavaTile.setDepth(2);
-  }
-  private worldPosition(localX: number, localY: number): { x: number; y: number } {
+  }  private worldPosition(localX: number, localY: number): { x: number; y: number } {
     const cos = Math.cos(this.barge.angle), sin = Math.sin(this.barge.angle);
     const pivotY = this.bargeVisual?.y ?? BARGE_CENTER_Y;
     return { x: this.bargeX + (localX * cos - localY * sin) * this.worldScale, y: pivotY + (localX * sin + localY * cos) * this.worldScale };
   }
   private worldBlockPosition(cell: Pick<Block, 'col' | 'row'>): { x: number; y: number } {
-    return this.worldPosition(cellCenterX(cell.col), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - cell.row * BLOCK_ROW_STEP);
+    const deckSurfaceY = -LAYOUT.bargeHeight / 2 + 43;
+    return this.worldPosition(cellCenterX(cell.col), deckSurfaceY - BLOCK_HEIGHT / 2 - cell.row * BLOCK_ROW_STEP);
   }
-  private targetColumn(): number { return Phaser.Math.Clamp(Math.round((this.aimX - this.bargeX) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1); }
+  private targetColumn(): number { return Phaser.Math.Clamp(Math.round((this.aimTargetX - this.bargeX) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1); }
 }

@@ -10,6 +10,7 @@ export function cellCenterX(col: number): number { return (col - (GRID_COLUMNS -
 export function isValidCell(col: number, row: number): boolean { return col >= 0 && col < GRID_COLUMNS && row >= 0 && row < GRID_ROWS; }
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
+export function isForgedIngot(block: Block): boolean { return block.welded === true; }
 
 export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {
   // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.
