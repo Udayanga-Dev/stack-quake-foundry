@@ -9,10 +9,16 @@ type PortalSdk = {
   commercialBreak?: (callbacks?: AdCallbacks) => Promise<boolean | void> | boolean | void;
   adBreak?: (options: Record<string, unknown>) => Promise<unknown>;
   ad?: { requestAd?: (type: 'rewarded' | 'midgame') => Promise<unknown> };
+  bannerAdActive?: boolean;
+  banner?: { isActive?: boolean };
 };
 function getPortal(): PortalSdk | undefined {
   const root = globalThis as typeof globalThis & { PokiSDK?: PortalSdk; CrazyGames?: { SDK?: PortalSdk } };
   return root.PokiSDK ?? root.CrazyGames?.SDK;
+}
+export function hasExternalBannerAd(): boolean {
+  const sdk = getPortal();
+  return sdk?.bannerAdActive === true || sdk?.banner?.isActive === true;
 }
 function safelyCall(callback: (() => void) | undefined): void { try { callback?.(); } catch { /* Optional portal integration. */ } }
 export function gameplayStart(): void { safelyCall(getPortal()?.gameplayStart); }

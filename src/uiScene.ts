@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { GAME_HEIGHT, GAME_WIDTH, TIP_ANGLE } from './config';
+import { hasExternalBannerAd } from './portal';
 
 interface HudState { score: number; distance: number; speed: number; combo: number; angle: number; best: number; started: boolean; cooldown: number; welds: number; muted: boolean; nextColor: string; hasValidWeld: boolean; }
 export class UiScene extends Phaser.Scene {
@@ -11,6 +12,7 @@ export class UiScene extends Phaser.Scene {
   private state: HudState = { score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00D2FF', hasValidWeld: false };
   public constructor() { super('UiScene'); }
   public create(): void {
+    document.getElementById('ad-banner-slot')?.setAttribute('data-ad-active', String(hasExternalBannerAd()));
     this.tweens.killAll(); this.time.removeAllEvents();
     for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'danger', 'overdrive', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt']) this.events.off(event);
     this.clearOverlay();

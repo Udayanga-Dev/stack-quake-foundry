@@ -66,6 +66,10 @@ export class AudioSynth {
     this.oscillator(AUDIO.failStartHz, AUDIO.failEndHz, AUDIO.failDuration, 'sawtooth', AUDIO.masterGain * 1.2);
     this.noise(AUDIO.failDuration, 170, AUDIO.masterGain * 0.7);
   }
+  public sizzle(): void {
+    this.noise(0.32, 420, AUDIO.masterGain * 0.55);
+    this.oscillator(190, 62, 0.28, 'triangle', AUDIO.masterGain * 0.45);
+  }
 }
 
 export const audio = new AudioSynth();
