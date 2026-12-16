@@ -42,6 +42,7 @@ export const PHYSICS = {
   ingotMass: 0.6, criticalHullMass: HULL_CRITICAL_MASS, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1,
   blockFriction: 0.92, angularLimit: 2.2,
   boatDraftPerMass: 2.8, maxBoatDraft: 40, boatVerticalSpring: 8.5, boatVerticalDamping: 4.6,
+  boatSurgeSpring: 96, boatSurgeDamping: 18,
   debrisGravity: 980, gateDebrisMinX: -440, gateDebrisMaxX: -240,
 } as const;
 export const LAYOUT = {
@@ -68,7 +69,13 @@ export const BASE_CRUISE_SPEED = 110;
 export const SURGE_SECONDS = 2.5;
 export const SURGE_DISTANCE = 150;
 export const OVERDRIVE_SECONDS = 8;
-export const SLAG_GATE_INTERVAL = 250;
+export const SLAG_GATE_INTERVAL = PORT_INTERVAL;
 export const FIRST_SLAG_GATE_DISTANCE = 260;
+export const PORT_GATE_SAFE_MIN = 180;
+export const PORT_GATE_SAFE_MAX = 320;
+export const BOAT_SURGE_LUNGE_PX = 72;
+export const BOAT_SURGE_RECOVERY_SECONDS = 1.8;
+export const BOAT_WAVE_SURGE_PX = 12;
+export const BRIDGE_RECOIL_PX = 48;
 export const ENVIRONMENT_OFFSCREEN_BUFFER = 160;
 export const ENVIRONMENT_SCROLL_FACTOR = 2.1;
