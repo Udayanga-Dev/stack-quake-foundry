@@ -52,6 +52,10 @@ export class AudioSynth {
     const hz = AUDIO.weldBaseHz * AUDIO.weldScale ** Math.min(combo, AUDIO.weldMaxCombo);
     this.oscillator(hz, hz * 1.35, 0.3, 'sine'); this.oscillator(hz * 1.5, hz * 1.8, 0.24, 'triangle', AUDIO.masterGain * 0.5);
   }
+  public overdrive(): void {
+    this.oscillator(260, 620, 0.32, 'sine', AUDIO.masterGain * 0.7);
+    this.noise(0.42, 1250, AUDIO.masterGain * 0.8);
+  }
   public fail(): void {
     this.oscillator(AUDIO.failStartHz, AUDIO.failEndHz, AUDIO.failDuration, 'sawtooth', AUDIO.masterGain * 1.2);
     this.noise(AUDIO.failDuration, 170, AUDIO.masterGain * 0.7);
