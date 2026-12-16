@@ -160,11 +160,13 @@ export class UiScene extends Phaser.Scene {
   }
   private showStartScreen(): void {
     this.clearOverlay(); this.overlayMode = 'start'; this.overlay = this.add.container(0, 0).setDepth(80);
-    this.overlay.add(this.add.rectangle(this.width / 2, this.height / 2, this.width, this.height, 0x050913, .52).setInteractive());
+    const backdrop = this.add.rectangle(this.width / 2, this.height / 2, this.width, this.height, 0x050913, .52).setInteractive();
+    backdrop.on('pointerdown', () => this.scene.get('GameScene').events.emit('play'));
+    this.overlay.add(backdrop);
     const cx = this.width / 2, cy = this.height / 2, cardW = Math.min(480, this.width - 28), cardH = Math.min(410, this.height - 32);
     this.overlay.add(this.add.rectangle(cx, cy, cardW, cardH, 0x141e2c, .98).setStrokeStyle(2, 0x71849a));
     this.overlay.add(this.add.text(cx, cy - cardH * .36, 'STACK-QUAKE FOUNDRY', { fontFamily: 'sans-serif', fontSize: this.width < 500 ? '22px' : '30px', color: '#F4F7FC', fontStyle: 'bold', align: 'center' }).setOrigin(.5));
-    const items = ['AIM BEFORE HEAT EXPIRES', 'WELD COLORS TO LIGHTEN LOAD', 'DELIVER TO 500m PORTS'];
+    const items = ['TAP A COLUMN TO DROP', 'MATCH COLORS, THEN SMASH', 'WELDS LIGHTEN THE BOAT'];
     items.forEach((item, i) => { const y = cy - 74 + i * 48; this.overlay!.add(this.add.circle(cx - 150, y, 12, [0x00d2ff, 0xffb800, 0xff5500][i]).setStrokeStyle(2, 0xffffff)); this.overlay!.add(this.add.text(cx - 128, y, item, { fontFamily: 'sans-serif', fontSize: this.width < 500 ? '12px' : '14px', color: '#D8E5F7', fontStyle: 'bold' }).setOrigin(0, .5)); });
     this.addAction(this.overlay, cy + cardH * .34, 'PLAY  ·  SPACE / TAP', () => this.scene.get('GameScene').events.emit('play'), cardW - 64, 50);
   }
