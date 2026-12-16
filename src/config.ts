@@ -5,8 +5,8 @@ export const BARGE_CENTER_Y = 515;
 export const GRID_COLUMNS = 8;
 export const GRID_ROWS = 6;
 export const CELL_SIZE = 66;
-export const BLOCK_WIDTH = 64;
-export const BLOCK_HEIGHT = 48;
+export const BLOCK_WIDTH = 66;
+export const BLOCK_HEIGHT = 50;
 export const BLOCK_ROW_STEP = 48;
 export const HITBOX_SCALE = 0.92;
 export const MAX_TILT_DEG = 30;
@@ -30,7 +30,7 @@ export const PHYSICS = {
   debrisGravity: 980, gateDebrisMinX: -440, gateDebrisMaxX: -240,
 } as const;
 export const LAYOUT = {
-  bargeY: BARGE_CENTER_Y, bargeWidth: 560, bargeHeight: 128, deckOffset: 30, gridY: 493, craneY: 148, hammerY: 78,
+  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: 30, gridY: 493, craneY: 162, hammerY: 82,
   lavaY: 605, lavaAmplitude: 8, gridPadding: 14, keelY: 545,
   dropXMin: BARGE_CENTER_X - (GRID_COLUMNS - 1) * CELL_SIZE / 2,
   dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,
