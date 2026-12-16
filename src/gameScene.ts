@@ -22,6 +22,7 @@ export class GameScene extends Phaser.Scene {
   private centerPull: number = PHYSICS.centerPull;
   private cooldownScale = 1;
   private revived = false;
+  private doubledScore = false;
   private craneX = GAME_WIDTH / 2;
   private currentColor: string = COLORS[0];
   private colorBag: string[] = [];
@@ -34,7 +35,6 @@ export class GameScene extends Phaser.Scene {
   private bargeHull!: Phaser.GameObjects.Graphics;
   private blockSprites: Phaser.GameObjects.Image[] = [];
   private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
-  private sparkTimer = 0;
   private hitStopMs = 0;
   private touchDropPending = false;
 
@@ -78,7 +78,7 @@ export class GameScene extends Phaser.Scene {
     });
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       audio.unlock();
-      if (this.gameOver) { this.retry(); return; }
+      if (this.gameOver) return;
       if (pointer.y >= GAME_HEIGHT * 0.76 || pointer.button === 2) { this.smash(); return; }
       this.craneX = Phaser.Math.Clamp(pointer.x, LAYOUT.dropXMin, LAYOUT.dropXMax);
       const wasStarted = this.started;
@@ -144,9 +144,11 @@ export class GameScene extends Phaser.Scene {
   private onKeyDown(event: KeyboardEvent): void {
     audio.unlock();
     if (this.gameOver) { if (event.code === 'Space' || event.code === 'Enter') this.retry(); return; }
+    const wasStarted = this.started;
+    if (!wasStarted && event.code !== 'KeyM') this.beginRun();
     if (event.code === 'ArrowLeft' || event.code === 'KeyA') this.craneX = Math.max(LAYOUT.dropXMin, this.craneX - CELL_SIZE);
     if (event.code === 'ArrowRight' || event.code === 'KeyD') this.craneX = Math.min(LAYOUT.dropXMax, this.craneX + CELL_SIZE);
-    if (event.code === 'ArrowDown' || event.code === 'KeyS') { if (!this.started) this.beginRun(); else this.dropBlock(); }
+    if ((event.code === 'ArrowDown' || event.code === 'KeyS') && wasStarted) this.dropBlock();
     if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'KeyW') this.smash();
     if (event.code === 'KeyM') this.events.emit('mute');
   }
@@ -207,11 +209,12 @@ export class GameScene extends Phaser.Scene {
     this.scene.get('UiScene').events.emit('revived'); gameplayStart(); this.emitHud();
   }
   private async doubleScore(): Promise<void> {
-    if (!this.gameOver) return;
+    if (!this.gameOver || this.doubledScore) return;
     if (await requestRewardedAd('doubleScore')) {
+      this.doubledScore = true;
       this.score *= 2; this.best = Math.max(this.best, this.score);
       try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* keep score for this run */ }
-      this.events.emit('gameover', this.score, this.best, this.revived);
+      this.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore);
     }
   }
   private retry(): void {
@@ -221,14 +224,14 @@ export class GameScene extends Phaser.Scene {
     if (this.gameOver) return;
     this.gameOver = true; gameplayStop(); audio.fail(); this.best = Math.max(this.best, this.score);
     try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* best score remains available for this run */ }
-    this.events.emit('gameover', this.score, this.best, this.revived);
+    this.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore);
   }
   private emitHud(): void { this.scene.get('UiScene')?.events.emit('hud', { score: this.score, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.welds, muted: audio.isMuted }); }
 
   public update(_time: number, deltaMs: number): void {
     if (!this.started || this.gameOver || this.wavePaused) { this.renderWorld(); return; }
     if (this.hitStopMs > 0) { this.hitStopMs = Math.max(0, this.hitStopMs - deltaMs); this.renderWorld(); return; }
-    const delta = Math.min(deltaMs / 1000, 0.05); this.elapsed += delta; this.smashClock += delta; this.sparkTimer += delta;
+    const delta = Math.min(deltaMs / 1000, 0.05); this.elapsed += delta; this.smashClock += delta;
     this.dropClock += delta;
     const interval = Math.max(DROP_MIN_SECONDS, DROP_BASE_SECONDS - DROP_RAMP_PER_SECOND * this.elapsed);
     this.craneX += Math.sin(this.elapsed * (0.8 + (DROP_BASE_SECONDS - interval) * 0.35)) * delta * 36;

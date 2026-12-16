@@ -28,15 +28,15 @@ export class UiScene extends Phaser.Scene {
     this.add.text(GAME_WIDTH / 2, 700, 'A / D  MOVE     S  DROP     SPACE  SMASH', { fontFamily: 'sans-serif', fontSize: '14px', color: '#728095', letterSpacing: 1 }).setOrigin(0.5);
     this.smashRing = this.add.graphics().setDepth(21);
     this.smashButton = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 106).setDepth(20);
-    const bg = this.add.graphics(); bg.fillStyle(0x252d3a, 1).fillRoundedRect(-280, -54, 560, 108, 20); bg.lineStyle(2, 0xffb800, 0.7).strokeRoundedRect(-280, -54, 560, 108, 20);
+    const bg = this.add.graphics(); bg.fillStyle(0x252d3a, 1).fillRoundedRect(-410, -54, 820, 108, 20); bg.lineStyle(2, 0xffb800, 0.7).strokeRoundedRect(-410, -54, 820, 108, 20);
     this.smashLabel = this.add.text(0, -2, 'HYDRAULIC SMASH', { fontFamily: 'sans-serif', fontSize: '27px', color: '#FFFFFF', fontStyle: 'bold', letterSpacing: 2 }).setOrigin(0.5);
-    this.smashButton.add([bg, this.smashLabel]).setSize(560, 108).setInteractive(new Phaser.Geom.Rectangle(-280, -54, 560, 108), Phaser.Geom.Rectangle.Contains);
+    this.smashButton.add([bg, this.smashLabel]).setSize(820, 108).setInteractive(new Phaser.Geom.Rectangle(-410, -54, 820, 108), Phaser.Geom.Rectangle.Contains);
     this.smashButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('smash'));
     this.events.on('hud', (state: HudState) => this.updateHud(state));
     this.events.on('cooldown', (value: number) => this.drawCooldown(value));
     this.events.on('danger', (danger: boolean) => this.tiltText.setColor(danger ? '#FF4D1A' : '#38BDF8'));
     this.events.on('wave', (buffs: Buff[]) => this.showWave(buffs));
-    this.events.on('gameover', (score: number, best: number, revived: boolean) => this.showGameOver(score, best, revived));
+    this.events.on('gameover', (score: number, best: number, revived: boolean, doubled: boolean) => this.showGameOver(score, best, revived, doubled));
     this.events.on('revived', () => this.clearOverlay());
     this.scene.get('GameScene').events.emit('requestHud');
   }
@@ -84,15 +84,17 @@ export class UiScene extends Phaser.Scene {
     });
   }
   private buffIcon(id: string): string { return ({ keel: '⬡', vent: '◉', clamp: '↔', turbo: 'ϟ' } as Record<string, string>)[id] ?? '✦'; }
-  private showGameOver(score: number, best: number, revived: boolean): void {
+  private showGameOver(score: number, best: number, revived: boolean, doubled: boolean): void {
     this.clearOverlay(); this.overlay = this.add.container(0, 0).setDepth(60);
-    this.overlay.add(this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x080a0f, 0.88));
+    const veil = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x080a0f, 0.88).setInteractive();
+    veil.on('pointerdown', () => this.scene.get('GameScene').events.emit('retry'));
+    this.overlay.add(veil);
     this.overlay.add(this.add.text(GAME_WIDTH / 2, 365, 'BARGE LOST', { fontFamily: 'sans-serif', fontSize: '40px', color: '#FF4D1A', fontStyle: 'bold', letterSpacing: 3 }).setOrigin(0.5));
     this.overlay.add(this.add.text(GAME_WIDTH / 2, 447, `SCORE  ${Math.floor(score)}`, { fontFamily: 'sans-serif', fontSize: '24px', color: '#FFFFFF' }).setOrigin(0.5));
     this.overlay.add(this.add.text(GAME_WIDTH / 2, 490, `BEST  ${Math.floor(best)}`, { fontFamily: 'sans-serif', fontSize: '17px', color: '#FFB800' }).setOrigin(0.5));
     this.addAction(this.overlay, 590, 'RESTART  ·  SPACE / TAP', () => this.scene.get('GameScene').events.emit('retry'));
     if (!revived) this.addAction(this.overlay, 680, 'EMERGENCY STABILIZER', () => this.scene.get('GameScene').events.emit('revive'));
-    this.addAction(this.overlay, 770, 'DOUBLE FINAL SCORE', () => this.scene.get('GameScene').events.emit('doubleScore'));
+    if (!doubled) this.addAction(this.overlay, 770, 'DOUBLE FINAL SCORE', () => this.scene.get('GameScene').events.emit('doubleScore'));
   }
   private addAction(parent: Phaser.GameObjects.Container, y: number, label: string, action: () => void): void {
     const bg = this.add.rectangle(GAME_WIDTH / 2, y, 430, 62, 0x1e2430).setStrokeStyle(2, 0xffb800).setInteractive({ useHandCursor: true });
