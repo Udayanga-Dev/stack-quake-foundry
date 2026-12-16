@@ -9,9 +9,11 @@ export function isValidCell(col: number, row: number): boolean { return col >= 0
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
 
-export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy): boolean {
-  const torque = blocks.reduce((sum, block) => sum + block.mass * (block.col - 3.5) * PHYSICS.gravity, 0);
-  const acceleration = (torque - buoyancy * state.angle - PHYSICS.magmaDamping * state.angularVelocity) / PHYSICS.baseInertia;
+export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0): boolean {
+  // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.
+  const torque = blocks.reduce((sum, block) => sum + block.mass * (block.col - 3.5) * PHYSICS.gravity * 0.58, 0);
+  const waveBob = Math.sin(time * 1.35) * 0.01047;
+  const acceleration = (torque - buoyancy * (state.angle - waveBob) - PHYSICS.magmaDamping * state.angularVelocity) / PHYSICS.baseInertia;
   const dt = Math.min(deltaSeconds, 0.05);
   state.angularVelocity = Math.max(-PHYSICS.angularLimit, Math.min(PHYSICS.angularLimit, state.angularVelocity + acceleration * dt));
   state.angle += state.angularVelocity * dt;
