@@ -11,7 +11,7 @@ export class UiScene extends Phaser.Scene {
   private scoreText!: Phaser.GameObjects.Text; private scoreCaption!: Phaser.GameObjects.Text; private bestText!: Phaser.GameObjects.Text;
   private comboText!: Phaser.GameObjects.Text; private tiltText!: Phaser.GameObjects.Text; private loadText!: Phaser.GameObjects.Text;
   private nextPreview!: Phaser.GameObjects.Image; private nextCaption!: Phaser.GameObjects.Text; private nextFrame!: Phaser.GameObjects.Rectangle;
-  private pauseButton!: Phaser.GameObjects.Rectangle; private soundButton!: Phaser.GameObjects.Rectangle; private muteText!: Phaser.GameObjects.Text;
+  private pauseButton!: Phaser.GameObjects.Rectangle; private pauseText!: Phaser.GameObjects.Text; private soundButton!: Phaser.GameObjects.Rectangle; private muteText!: Phaser.GameObjects.Text;
   private headerBar!: Phaser.GameObjects.Rectangle; private portText!: Phaser.GameObjects.Text; private portTrack!: Phaser.GameObjects.Rectangle;
   private portFill!: Phaser.GameObjects.Rectangle; private portBoat!: Phaser.GameObjects.Arc; private loadTrack!: Phaser.GameObjects.Rectangle;
   private loadFill!: Phaser.GameObjects.Rectangle; private warningText!: Phaser.GameObjects.Text; private gateText!: Phaser.GameObjects.Text;
@@ -36,12 +36,12 @@ export class UiScene extends Phaser.Scene {
     this.nextCaption = this.add.text(288, 27, 'NEXT', { fontFamily: 'sans-serif', fontSize: '14px', color: '#AAB4C5', fontStyle: 'bold' }).setOrigin(1, .5);
     this.nextFrame = this.add.rectangle(316, 27, 40, 40, 0x141d2d, .96).setStrokeStyle(1, 0x526071);
     this.nextPreview = this.add.image(316, 27, 'block-#00D2FF').setDisplaySize(32, 26);
-    this.bestText = this.add.text(GAME_WIDTH - 144, 25, 'BEST 0', { fontFamily: 'sans-serif', fontSize: '14px', color: '#D8E5F7' }).setOrigin(1, .5);
-    this.pauseButton = this.add.rectangle(GAME_WIDTH - 82, 27, 40, 40, 0x202a3b, .98).setStrokeStyle(1, 0x62748b).setInteractive({ useHandCursor: true });
-    this.add.text(GAME_WIDTH - 82, 27, 'Ⅱ', { fontFamily: 'sans-serif', fontSize: '20px', color: '#fff', fontStyle: 'bold' }).setOrigin(.5);
+    this.bestText = this.add.text(GAME_WIDTH - 164, 27, 'BEST 0', { fontFamily: 'sans-serif', fontSize: '14px', color: '#D8E5F7' }).setOrigin(1, .5);
+    this.pauseButton = this.add.rectangle(GAME_WIDTH - 110, 27, 36, 36, 0x202a3b, .34).setStrokeStyle(1, 0x62748b, .8).setInteractive({ useHandCursor: true });
+    this.pauseText = this.add.text(GAME_WIDTH - 110, 27, '||', { fontFamily: 'sans-serif', fontSize: '18px', color: '#fff', fontStyle: 'bold' }).setOrigin(.5);
     this.pauseButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('pause'));
-    this.soundButton = this.add.rectangle(GAME_WIDTH - 32, 27, 40, 40, 0x202a3b, .98).setStrokeStyle(1, 0x62748b).setInteractive({ useHandCursor: true });
-    this.muteText = this.add.text(GAME_WIDTH - 32, 27, '♪', { fontFamily: 'sans-serif', fontSize: '20px', color: '#fff' }).setOrigin(.5);
+    this.soundButton = this.add.rectangle(GAME_WIDTH - 56, 27, 36, 36, 0x202a3b, .34).setStrokeStyle(1, 0x62748b, .8).setInteractive({ useHandCursor: true });
+    this.muteText = this.add.text(GAME_WIDTH - 56, 27, 'S', { fontFamily: 'sans-serif', fontSize: '16px', color: '#fff', fontStyle: 'bold' }).setOrigin(.5);
     this.soundButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
     this.portText = this.add.text(GAME_WIDTH / 2, 13, 'BOAT  ────●────  PORT 1: 500m', { fontFamily: 'sans-serif', fontSize: '14px', color: '#F2F5FA', fontStyle: 'bold' }).setOrigin(.5);
     this.portTrack = this.add.rectangle(GAME_WIDTH / 2, 39, 280, 4, 0x526071, .9);
@@ -96,7 +96,7 @@ export class UiScene extends Phaser.Scene {
     if (width < 520) {
       this.scoreCaption?.setPosition(12, 7); this.scoreText?.setPosition(12, 22).setFontSize(21);
       this.comboText?.setPosition(12, 62); this.nextCaption?.setPosition(width - 38, 62); this.nextFrame?.setPosition(width - 18, 62); this.nextPreview?.setPosition(width - 18, 62);
-      this.bestText?.setPosition(width - 12, 11); this.pauseButton?.setPosition(width - 78, 29); this.soundButton?.setPosition(width - 29, 29);
+      this.bestText?.setPosition(width - 12, 11); this.pauseButton?.setPosition(width - 78, 29); this.pauseText?.setPosition(width - 78, 29); this.soundButton?.setPosition(width - 29, 29); this.muteText?.setPosition(width - 29, 29);
       this.portText?.setPosition(width / 2, 13); this.distanceText?.setVisible(false);
       this.loadText?.setPosition(width / 2 - 66, 61).setOrigin(.5, .5);
       this.loadTrack?.setVisible(false); this.loadFill?.setVisible(false); this.tiltText?.setVisible(true).setPosition(width / 2 + 66, 61).setOrigin(.5, .5); this.warningText?.setVisible(false);
@@ -104,7 +104,7 @@ export class UiScene extends Phaser.Scene {
     } else {
       this.scoreCaption?.setPosition(28, 10); this.scoreText?.setPosition(28, 27).setFontSize(26);
       this.comboText?.setPosition(154, 27); this.nextCaption?.setPosition(288, 27); this.nextFrame?.setPosition(316, 27); this.nextPreview?.setPosition(316, 27);
-      this.bestText?.setPosition(width - 170, 27); this.pauseButton?.setPosition(width - 104, 27); this.soundButton?.setPosition(width - 48, 27); this.muteText?.setPosition(width - 48, 27);
+      this.bestText?.setPosition(width - 164, 27); this.pauseButton?.setPosition(width - 110, 27); this.pauseText?.setPosition(width - 110, 27); this.soundButton?.setPosition(width - 56, 27); this.muteText?.setPosition(width - 56, 27);
       this.portText?.setPosition(width / 2, 13); this.distanceText?.setVisible(false); this.loadText?.setPosition(width / 2 - 80, 61).setOrigin(.5, .5);
       this.loadTrack?.setVisible(false); this.loadFill?.setVisible(false); this.tiltText?.setVisible(true).setPosition(width / 2 + 80, 61).setOrigin(.5, .5); this.warningText?.setVisible(false); this.gateText?.setVisible(false);
     }
