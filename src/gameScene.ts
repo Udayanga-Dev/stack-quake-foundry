@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { BLOCK_HEIGHT, BLOCK_WIDTH, BUFFS, CAMERA_ZOOM_MIN, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HIT_STOP_MS, LAYOUT, PALETTE, PHYSICS, SHAKE_MS, STORAGE_BEST_KEY, TIP_ANGLE, VFX, WAVE_WELDS } from './config';
+import { BARGE_CENTER_X, BLOCK_HEIGHT, BLOCK_WIDTH, BUFFS, CAMERA_ZOOM_MIN, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HIT_STOP_MS, LAYOUT, PALETTE, PHYSICS, SHAKE_MS, STORAGE_BEST_KEY, TIP_ANGLE, VFX, WAVE_WELDS } from './config';
 import { audio } from './audio';
 import { blocksAt, cellCenterX, findWeldClusters, stepBarge, type Block, type BargeState, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
@@ -47,11 +47,11 @@ export class GameScene extends Phaser.Scene {
     this.drawFoundry();
     this.magma = this.add.graphics();
     this.gridGraphics = this.add.graphics();
-    this.bargeVisual = this.add.container(GAME_WIDTH / 2, LAYOUT.bargeY);
+    this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
     this.bargeHull = this.add.graphics(); this.bargeVisual.add(this.bargeHull);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
-    this.hammer = this.add.container(GAME_WIDTH / 2, LAYOUT.craneY).setDepth(8);
+    this.hammer = this.add.container(BARGE_CENTER_X, LAYOUT.hammerY).setDepth(8);
     this.drawHammer();
     this.gfx = this.add.graphics().setDepth(7);
     this.createBlockTextures();
@@ -99,7 +99,7 @@ export class GameScene extends Phaser.Scene {
   private drawFoundry(): void {
     const bg = this.add.graphics();
     bg.fillStyle(0x0d0e14, 1).fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
-    for (let x = 32; x < GAME_WIDTH; x += 145) {
+    for (let x = 90; x <= GAME_WIDTH - 90; x += 90) {
       bg.fillStyle(0x1e2430, 0.45).fillRect(x, 0, 10, LAYOUT.lavaY);
       bg.fillStyle(0x344050, 0.4).fillRect(x - 6, 100, 22, 8);
       bg.fillStyle(0x11151d, 0.7).fillRect(x + 8, 0, 5, LAYOUT.lavaY);
@@ -113,9 +113,9 @@ export class GameScene extends Phaser.Scene {
       bg.lineBetween(0, y, 160, y + 105); bg.lineBetween(GAME_WIDTH - 160, y + 105, GAME_WIDTH, y);
     }
     for (let radius = 340; radius > 30; radius -= 35) bg.fillStyle(0xff4d1a, 0.004).fillCircle(GAME_WIDTH / 2, LAYOUT.lavaY + 14, radius);
-    bg.lineStyle(2, 0x526071, 0.45).lineBetween(0, LAYOUT.craneY, GAME_WIDTH, LAYOUT.craneY);
-    bg.fillStyle(0x11151d, 0.8).fillRoundedRect(90, LAYOUT.craneY - 8, 720, 16, 6);
-    bg.fillStyle(0xb8c4d2, 0.6).fillRect(105, LAYOUT.craneY - 2, 690, 3);
+    bg.lineStyle(2, 0x526071, 0.45).lineBetween(170, LAYOUT.craneY, 730, LAYOUT.craneY);
+    bg.fillStyle(0x11151d, 0.8).fillRoundedRect(170, LAYOUT.craneY - 8, 560, 16, 6);
+    bg.fillStyle(0xb8c4d2, 0.6).fillRect(180, LAYOUT.craneY - 2, 540, 3);
   }
   private createBlockTextures(): void {
     for (const color of COLORS) {
@@ -128,6 +128,7 @@ export class GameScene extends Phaser.Scene {
       g.fillStyle(hex, 1).fillRoundedRect(5, 5, BLOCK_WIDTH - 10, BLOCK_HEIGHT - 10, 5);
       g.fillStyle(0xffffff, 0.24).fillRoundedRect(8, 7, BLOCK_WIDTH - 16, 6, 3);
       g.fillStyle(0x07101a, 0.25).fillRoundedRect(8, 17, BLOCK_WIDTH - 16, 25, 4);
+      g.fillStyle(hex, 0.28).fillRoundedRect(8, 16, BLOCK_WIDTH - 16, 27, 5);
       g.fillStyle(hex, 0.56).fillRoundedRect(11, 19, BLOCK_WIDTH - 22, 19, 4);
       g.lineStyle(1, 0xffffff, 0.42).strokeRoundedRect(4, 4, BLOCK_WIDTH - 8, BLOCK_HEIGHT - 8, 5);
       g.fillStyle(0xb8c4d2, 0.8).fillCircle(7, 7, 1.5).fillCircle(BLOCK_WIDTH - 7, 7, 1.5);
@@ -140,20 +141,21 @@ export class GameScene extends Phaser.Scene {
     const g = this.add.graphics();
     g.fillStyle(0x1e2430, 1).fillRoundedRect(-76, -24, 152, 32, 7).fillRect(-62, -17, 124, 6);
     g.lineStyle(2, 0x8290a3, 0.6).strokeRoundedRect(-76, -24, 152, 32, 7);
-    g.lineStyle(4, 0xffb800, 0.7).lineBetween(0, 9, 0, 67);
+    g.lineStyle(4, 0xffb800, 0.7).lineBetween(0, 10, 0, 30);
     this.crane.add(g);
-    this.crane.add(this.add.image(0, 93, `block-${this.currentColor}`).setScale(0.78));
+    this.crane.add(this.add.image(0, 43, `block-${this.currentColor}`));
     this.crane.setDepth(4);
   }
   private drawHammer(): void {
     const g = this.add.graphics();
-    g.fillStyle(0x394554, 1).fillRoundedRect(-62, -24, 124, 26, 7);
-    g.fillStyle(0x11151d, 1).fillRoundedRect(-54, -18, 108, 12, 4);
-    g.fillStyle(0x8290a3, 1).fillRoundedRect(-48, -5, 12, 18, 3).fillRoundedRect(36, -5, 12, 18, 3);
-    g.fillStyle(0x526071, 1).fillRoundedRect(-55, 10, 110, 44, 6);
-    g.fillStyle(0xb8c4d2, 0.85).fillRoundedRect(-48, 12, 8, 39, 3).fillRoundedRect(40, 12, 8, 39, 3);
-    g.fillStyle(0xffb800, 0.95).fillRoundedRect(-58, 49, 116, 14, 4);
-    g.lineStyle(2, 0xe2e8f0, 0.8).strokeRoundedRect(-62, -24, 124, 87, 7);
+    g.fillStyle(0x11151d, 1).fillRoundedRect(-204, -72, 408, 17, 6);
+    g.fillStyle(0x8290a3, 1).fillRoundedRect(-198, -65, 18, 84, 5).fillRoundedRect(180, -65, 18, 84, 5);
+    g.fillStyle(0xb8c4d2, 0.85).fillRoundedRect(-194, -63, 6, 75, 3).fillRoundedRect(184, -63, 6, 75, 3);
+    g.fillStyle(0x394554, 1).fillRoundedRect(-210, -20, 420, 42, 8);
+    g.fillStyle(0x526071, 1).fillRoundedRect(-198, -15, 396, 25, 5);
+    g.fillStyle(0xb8c4d2, 0.9).fillRoundedRect(-194, -13, 388, 5, 3);
+    g.fillStyle(0xffb800, 0.95).fillRoundedRect(-210, 17, 420, 9, 4);
+    g.lineStyle(2, 0xe2e8f0, 0.8).strokeRoundedRect(-210, -20, 420, 46, 8);
     this.hammer.add(g);
   }
 
@@ -194,10 +196,10 @@ export class GameScene extends Phaser.Scene {
     this.hitStopMs = HIT_STOP_MS;
     this.cameras.main.shake(SHAKE_MS, 7 / GAME_WIDTH);
     const targetRow = Math.max(0, ...this.blocks.filter((b) => b.col === this.targetColumn()).map((b) => b.row + 1));
-    const impactY = LAYOUT.bargeY - LAYOUT.bargeHeight / 2 - targetRow * CELL_SIZE - 26 - 63;
+    const impactY = LAYOUT.bargeY - LAYOUT.bargeHeight / 2 - targetRow * CELL_SIZE - 26 - 26;
     this.tweens.killTweensOf(this.hammer);
     this.tweens.add({ targets: this.hammer, y: impactY, duration: 110, ease: 'Quad.In', onComplete: () => {
-      this.tweens.add({ targets: this.hammer, y: LAYOUT.craneY, duration: 260, ease: 'Cubic.Out' });
+      this.tweens.add({ targets: this.hammer, y: LAYOUT.hammerY, duration: 260, ease: 'Cubic.Out' });
     } });
     this.sparkEmitter.explode(Math.max(25, VFX.sparkCount), GAME_WIDTH / 2 + cellCenterX(this.targetColumn()), LAYOUT.bargeY - LAYOUT.bargeHeight / 2);
     audio.smash();
@@ -256,7 +258,7 @@ export class GameScene extends Phaser.Scene {
     this.tweens.add({ targets: this.bargeVisual, y: LAYOUT.bargeY + 40, alpha: 0.55, duration: 350, ease: 'Cubic.In' });
     this.time.delayedCall(350, () => this.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore));
   }
-  private emitHud(): void { this.scene.get('UiScene')?.events.emit('hud', { score: this.score, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.welds, muted: audio.isMuted }); }
+  private emitHud(): void { this.scene.get('UiScene')?.events.emit('hud', { score: this.score, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.welds, muted: audio.isMuted, nextColor: this.currentColor }); }
 
   public update(_time: number, deltaMs: number): void {
     this.visualTime += Math.min(deltaMs / 1000, 0.05);
@@ -307,7 +309,6 @@ export class GameScene extends Phaser.Scene {
     const targetCol = this.targetColumn();
     const snappedX = GAME_WIDTH / 2 + cellCenterX(targetCol);
     this.crane.setX(snappedX);
-    this.hammer.setX(snappedX);
     this.gfx.clear();
     this.blockSprites.forEach((sprite, index) => sprite.setVisible(index < this.blocks.length));
     this.blocks.forEach((block, index) => {
@@ -316,7 +317,6 @@ export class GameScene extends Phaser.Scene {
       const x = GAME_WIDTH / 2 + localX * Math.cos(this.barge.angle) - localY * Math.sin(this.barge.angle);
       const y = LAYOUT.bargeY + localX * Math.sin(this.barge.angle) + localY * Math.cos(this.barge.angle);
       const image = this.blockSprites[index]; image.setTexture(`block-${block.color}`).setPosition(x, y).setVisible(true);
-      image.setScale(block.welded ? 1.08 : 1, block.welded ? 0.6 : 1);
       if (block.welded) {
         this.gfx.lineStyle(2, 0xffb800, 0.9).lineBetween(x - 16, y, x + 16, y);
         this.gfx.fillStyle(0xffffff, 0.9).fillCircle(x - 18, y, 2).fillCircle(x + 18, y, 2);
@@ -324,7 +324,7 @@ export class GameScene extends Phaser.Scene {
     });
     const ghostRow = this.blocks.filter((block) => block.col === targetCol).length;
     const ghostLocalX = cellCenterX(targetCol), ghostLocalY = -LAYOUT.bargeHeight / 2 - (ghostRow + 0.5) * CELL_SIZE;
-    const ghostX = GAME_WIDTH / 2 + ghostLocalX * Math.cos(this.barge.angle) - ghostLocalY * Math.sin(this.barge.angle);
+    const ghostX = BARGE_CENTER_X + ghostLocalX * Math.cos(this.barge.angle) - ghostLocalY * Math.sin(this.barge.angle);
     const ghostY = LAYOUT.bargeY + ghostLocalX * Math.sin(this.barge.angle) + ghostLocalY * Math.cos(this.barge.angle);
     this.gfx.lineStyle(2, 0xffffff, 0.68).strokeRoundedRect(ghostX - BLOCK_WIDTH / 2, ghostY - BLOCK_HEIGHT / 2, BLOCK_WIDTH, BLOCK_HEIGHT, 7);
     this.gfx.fillStyle(Number.parseInt(this.currentColor.slice(1), 16), 0.12).fillRoundedRect(ghostX - BLOCK_WIDTH / 2, ghostY - BLOCK_HEIGHT / 2, BLOCK_WIDTH, BLOCK_HEIGHT, 7);
