@@ -22,6 +22,11 @@ export const KEY_REPEAT_MS = 140;
 export const PORT_INTERVAL = 500;
 export const RAW_CRATE_VALUE = 50;
 export const FORGED_INGOT_VALUE = 250;
+export const AUTO_DROP_START_SECONDS = 2.8;
+export const AUTO_DROP_MIN_SECONDS = 1.35;
+export const AUTO_DROP_RAMP_DISTANCE = 2500;
+export const HULL_CRITICAL_MASS = 14;
+export const HULL_WARNING_RATIO = 0.78;
 export const SHAKE_MS = 150;
 export const COLORS = ['#00D2FF', '#C054FF', '#00E676', '#FF3B6B'] as const;
 export const PALETTE = {
@@ -31,13 +36,13 @@ export const PALETTE = {
 } as const;
 export const PHYSICS = {
   gravity: 1.10, buoyancy: 28.0, magmaDamping: 8.0, baseInertia: 3.2, standardMass: 1,
-  ingotMass: 1.6, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1,
+  ingotMass: 0.6, criticalHullMass: HULL_CRITICAL_MASS, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1,
   blockFriction: 0.92, angularLimit: 2.2,
-  boatDraftPerMass: 3.2, maxBoatDraft: 34, boatVerticalSpring: 8.5, boatVerticalDamping: 4.6,
+  boatDraftPerMass: 2.8, maxBoatDraft: 40, boatVerticalSpring: 8.5, boatVerticalDamping: 4.6,
   debrisGravity: 980, gateDebrisMinX: -440, gateDebrisMaxX: -240,
 } as const;
 export const LAYOUT = {
-  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: -25, gridY: 493, craneY: 74, hammerY: 74,
+  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: -25, gridY: 493, craneY: 112, hammerY: 152,
   lavaY: 605, lavaAmplitude: 8, gridPadding: 14, keelY: 545,
   dropXMin: BARGE_CENTER_X - (GRID_COLUMNS - 1) * CELL_SIZE / 2,
   dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,

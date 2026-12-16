@@ -11,6 +11,10 @@ export function isValidCell(col: number, row: number): boolean { return col >= 0
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
 export function isForgedIngot(block: Block): boolean { return block.welded === true; }
+export function hullLoadRatio(blocks: readonly Block[], criticalMass = PHYSICS.criticalHullMass): number {
+  return clampRatio(blocks.reduce((sum, block) => sum + block.mass, 0) / criticalMass, 0, 1);
+}
+function clampRatio(value: number, min: number, max: number): number { return Math.min(max, Math.max(min, value)); }
 
 export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {
   // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.
@@ -93,7 +97,7 @@ export function weldBlocks(blocks: Block[], pull: number = PHYSICS.centerPull): 
       const anchor = cluster.reduce((lowest, block) => block.row < lowest.row || (block.row === lowest.row && Math.abs(block.col - 3.5) < Math.abs(lowest.col - 3.5)) ? block : lowest);
       const totalMass = cluster.reduce((sum, block) => sum + block.mass, 0);
       cluster.slice(1).forEach((block) => { const index = blocks.indexOf(block); if (index >= 0) blocks.splice(index, 1); });
-      anchor.mass = Math.max(PHYSICS.ingotMass, totalMass * PHYSICS.ingotMass / cluster.length);
+      anchor.mass = totalMass * PHYSICS.ingotMass;
       anchor.welded = true;
     }
   }
