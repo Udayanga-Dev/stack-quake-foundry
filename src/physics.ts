@@ -1,8 +1,9 @@
 import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE } from './config';
 
 export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; }
-export interface BargeState { angle: number; angularVelocity: number; }
+export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; }
 export interface CruiseState { distanceMeters: number; speed: number; }
+export interface DynamicDebris { x: number; y: number; vx: number; vy: number; rotation: number; angularVel: number; color: string; colorIndex: number; mass: number; }
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
 
 export function cellCenterX(col: number): number { return (col - (GRID_COLUMNS - 1) / 2) * CELL_SIZE; }
@@ -10,7 +11,7 @@ export function isValidCell(col: number, row: number): boolean { return col >= 0
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
 
-export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0): boolean {
+export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {
   // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.
   const torque = blocks.reduce((sum, block) => sum + block.mass * (block.col - 3.5) * PHYSICS.gravity * 0.58, 0);
   const waveBob = Math.sin(time * 1.35) * 0.01047;
@@ -18,13 +19,38 @@ export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeco
   const dt = Math.min(deltaSeconds, 0.05);
   state.angularVelocity = Math.max(-PHYSICS.angularLimit, Math.min(PHYSICS.angularLimit, state.angularVelocity + acceleration * dt));
   state.angle += state.angularVelocity * dt;
+  const cargoMass = blocks.reduce((sum, block) => sum + block.mass, 0);
+  const draft = Math.min(PHYSICS.maxBoatDraft, cargoMass * PHYSICS.boatDraftPerMass);
+  const waveHeave = Math.sin(time * 1.8 + Math.sin(time * .57) * .65) * 5;
+  state.targetDraftY = baseY + draft + waveHeave;
+  state.y ??= state.targetDraftY;
+  state.vy ??= 0;
+  const verticalAcceleration = (state.targetDraftY - state.y) * PHYSICS.boatVerticalSpring - state.vy * PHYSICS.boatVerticalDamping;
+  state.vy += verticalAcceleration * dt;
+  state.y += state.vy * dt;
   return Math.abs(state.angle) >= TIP_ANGLE || blocks.some((block) => block.row >= GRID_ROWS);
 }
 
-export function stepCruise(state: CruiseState, deltaSeconds: number, overdrive: boolean, surge: boolean): number {
+export function applyLandingImpulse(state: BargeState, impactMomentum: number, column: number): void {
+  state.vy = (state.vy ?? 0) + Math.min(150, impactMomentum * .11);
+  state.angularVelocity += (column - (GRID_COLUMNS - 1) / 2) * impactMomentum * .000035;
+}
+
+export function stepDebris(body: DynamicDebris, deltaSeconds: number, gravity = PHYSICS.debrisGravity): void {
+  const dt = Math.min(deltaSeconds, .05);
+  body.vy += gravity * dt;
+  body.x += body.vx * dt;
+  body.y += body.vy * dt;
+  body.rotation += body.angularVel * dt;
+  body.vx *= Math.exp(-.18 * dt);
+  body.angularVel *= Math.exp(-.12 * dt);
+}
+
+export function stepCruise(state: CruiseState, deltaSeconds: number, overdrive: boolean, surge: boolean, speedScale = 1): number {
   state.speed = 110 + Math.min(115, Math.sqrt(state.distanceMeters) * 2.1);
   if (surge) state.speed *= 1.7;
   if (overdrive) state.speed *= 2;
+  state.speed *= speedScale;
   const travelled = state.speed * deltaSeconds * 0.12;
   state.distanceMeters += travelled;
   return travelled;

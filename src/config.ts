@@ -26,9 +26,11 @@ export const PHYSICS = {
   gravity: 1.10, buoyancy: 28.0, magmaDamping: 8.0, baseInertia: 3.2, standardMass: 1,
   ingotMass: 1.6, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1,
   blockFriction: 0.92, angularLimit: 2.2,
+  boatDraftPerMass: 3.2, maxBoatDraft: 34, boatVerticalSpring: 8.5, boatVerticalDamping: 4.6,
+  debrisGravity: 980, gateDebrisMinX: -440, gateDebrisMaxX: -240,
 } as const;
 export const LAYOUT = {
-  bargeY: BARGE_CENTER_Y, bargeWidth: 528, bargeHeight: 44, gridY: 493, craneY: 148, hammerY: 78,
+  bargeY: BARGE_CENTER_Y, bargeWidth: 560, bargeHeight: 128, deckOffset: 30, gridY: 493, craneY: 148, hammerY: 78,
   lavaY: 605, lavaAmplitude: 8, gridPadding: 14, keelY: 545,
   dropXMin: BARGE_CENTER_X - (GRID_COLUMNS - 1) * CELL_SIZE / 2,
   dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,
