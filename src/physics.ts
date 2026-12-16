@@ -1,7 +1,7 @@
 import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE } from './config';
 
 export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; }
-export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; }
+export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; tiltAssistSeconds?: number; }
 export interface CruiseState { distanceMeters: number; speed: number; }
 export interface DynamicDebris { x: number; y: number; vx: number; vy: number; rotation: number; angularVel: number; color: string; colorIndex: number; mass: number; }
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
@@ -20,10 +20,14 @@ export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeco
   // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.
   const torque = blocks.reduce((sum, block) => sum + block.mass * (block.col - 3.5) * PHYSICS.gravity * 0.58, 0);
   const waveBob = Math.sin(time * 1.35) * 0.01047;
-  const acceleration = (torque - buoyancy * (state.angle - waveBob) - PHYSICS.magmaDamping * state.angularVelocity) / PHYSICS.baseInertia;
+  const tiltDegrees = Math.abs(state.angle) * 180 / Math.PI;
+  const gyroAssist = Math.max(0, Math.min(1, (tiltDegrees - 24) / 5));
+  const acceleration = (torque - buoyancy * (state.angle - waveBob) - (PHYSICS.magmaDamping + gyroAssist * 24) * state.angularVelocity) / PHYSICS.baseInertia;
   const dt = Math.min(deltaSeconds, 0.05);
   state.angularVelocity = Math.max(-PHYSICS.angularLimit, Math.min(PHYSICS.angularLimit, state.angularVelocity + acceleration * dt));
+  state.angularVelocity *= Math.exp(-gyroAssist * 3.2 * dt);
   state.angle += state.angularVelocity * dt;
+  state.tiltAssistSeconds = tiltDegrees >= 24 ? (state.tiltAssistSeconds ?? 0) + dt : 0;
   const cargoMass = blocks.reduce((sum, block) => sum + block.mass, 0);
   const draft = Math.min(PHYSICS.maxBoatDraft, cargoMass * PHYSICS.boatDraftPerMass);
   const waveHeave = Math.sin(time * 1.8 + Math.sin(time * .57) * .65) * 5;
@@ -33,7 +37,7 @@ export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeco
   const verticalAcceleration = (state.targetDraftY - state.y) * PHYSICS.boatVerticalSpring - state.vy * PHYSICS.boatVerticalDamping;
   state.vy += verticalAcceleration * dt;
   state.y += state.vy * dt;
-  return Math.abs(state.angle) >= TIP_ANGLE;
+  return Math.abs(state.angle) >= TIP_ANGLE && (state.tiltAssistSeconds ?? 0) >= 1.5;
 }
 
 export function applyLandingImpulse(state: BargeState, impactMomentum: number, column: number): void {
