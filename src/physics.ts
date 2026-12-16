@@ -3,6 +3,7 @@ import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE 
 export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; }
 export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; tiltAssistSeconds?: number; }
 export interface CruiseState { distanceMeters: number; speed: number; }
+export interface BoatSurgeState { offset: number; velocity: number; }
 export interface DynamicDebris { x: number; y: number; vx: number; vy: number; rotation: number; angularVel: number; color: string; colorIndex: number; mass: number; }
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
 
@@ -15,6 +16,14 @@ export function hullLoadRatio(blocks: readonly Block[], criticalMass = PHYSICS.c
   return clampRatio(blocks.reduce((sum, block) => sum + block.mass, 0) / criticalMass, 0, 1);
 }
 function clampRatio(value: number, min: number, max: number): number { return Math.min(max, Math.max(min, value)); }
+
+export function stepBoatSurge(state: BoatSurgeState, deltaSeconds: number, targetOffset: number): number {
+  const dt = Math.min(deltaSeconds, .05);
+  const acceleration = (targetOffset - state.offset) * PHYSICS.boatSurgeSpring - state.velocity * PHYSICS.boatSurgeDamping;
+  state.velocity += acceleration * dt;
+  state.offset += state.velocity * dt;
+  return state.offset;
+}
 
 export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {
   // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.

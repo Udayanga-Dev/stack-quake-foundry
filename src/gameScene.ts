@@ -1,11 +1,12 @@
 import Phaser from 'phaser';
-import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FIRST_SLAG_GATE_DISTANCE, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_SURGE_LUNGE_PX, BOAT_SURGE_RECOVERY_SECONDS, BOAT_WAVE_SURGE_PX, BRIDGE_RECOIL_PX, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FIRST_SLAG_GATE_DISTANCE, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_GATE_SAFE_MAX, PORT_GATE_SAFE_MIN, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { audio } from './audio';
-import { applyLandingImpulse, cellCenterX, findWeldClusters, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepCruise, stepDebris, type Block, type BargeState, type DynamicDebris, weldBlocks } from './physics';
+import { applyLandingImpulse, cellCenterX, findWeldClusters, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
 interface RippleVisual { sprite: Phaser.GameObjects.Image; age: number; }
+interface LavaSparkVisual { sprite: Phaser.GameObjects.Image; x: number; y: number; age: number; life: number; speed: number; }
 export type FailureReason = 'capsized' | 'overload' | 'stack';
 
 export class GameScene extends Phaser.Scene {
@@ -20,7 +21,11 @@ export class GameScene extends Phaser.Scene {
   private debrisBodies: DebrisVisual[] = [];
   private debrisPool: Phaser.GameObjects.Image[] = [];
   private ripplePool: RippleVisual[] = [];
+  private lavaSparkPool: LavaSparkVisual[] = [];
+  private lavaSparkClock = 0;
+  private bowDropletClock = 0;
   private lavaFront!: Phaser.GameObjects.TileSprite;
+  private lavaGlowTile!: Phaser.GameObjects.TileSprite;
   private waterfallTiles: Phaser.GameObjects.Image[] = [];
   private waterfallBlooms: Phaser.GameObjects.Image[] = [];
   private farCanyonTile!: Phaser.GameObjects.TileSprite;
@@ -30,6 +35,8 @@ export class GameScene extends Phaser.Scene {
   private hearthGlow!: Phaser.GameObjects.Image;
   private lavaSplashEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private speedDipUntil = 0;
+  private wakeEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private speedLines!: Phaser.GameObjects.Graphics;
   private sinking = false;
   private smashClock = 0;
   private score = 0;
@@ -50,6 +57,9 @@ export class GameScene extends Phaser.Scene {
   private viewportHeight = GAME_HEIGHT;
   private riverSurfaceY: number = LAYOUT.lavaY;
   private bargeX = BARGE_CENTER_X;
+  private baseAnchorX = BARGE_CENTER_X;
+  private boatSurge: BoatSurgeState = { offset: 0, velocity: 0 };
+  private lungeElapsed = Number.POSITIVE_INFINITY;
   private worldScale = 1;
   private lavaTile!: Phaser.GameObjects.TileSprite;
   private laserTile!: Phaser.GameObjects.TileSprite;
@@ -127,6 +137,8 @@ export class GameScene extends Phaser.Scene {
     this.debrisBodies = []; this.speedDipUntil = 0; this.sinking = false;
     this.started = false; this.gameOver = false;
     this.elapsed = 0; this.visualTime = 0; this.magmaBurstClock = 0; this.smashClock = 0;
+    this.boatSurge = { offset: 0, velocity: 0 }; this.lungeElapsed = Number.POSITIVE_INFINITY;
+    this.lavaSparkClock = 0; this.bowDropletClock = 0;
     this.score = 0; this.totalWelds = 0; this.combo = 1; this.overdriveUntil = 0;
     this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.nextGateAt = FIRST_SLAG_GATE_DISTANCE; this.nextPortAt = PORT_INTERVAL; this.gateX = -1000;
     this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false;
@@ -158,6 +170,7 @@ export class GameScene extends Phaser.Scene {
     this.nearCanyonTile = this.add.tileSprite(-128, 0, GAME_WIDTH + 256, GAME_HEIGHT, 'canyon-near').setOrigin(0).setDepth(1.8);
     this.waterfallTiles = [0, 1, 2].map((index) => this.add.image(GAME_WIDTH * (.18 + index * .32), 140, 'lava-waterfall').setOrigin(.5, 0).setBlendMode(Phaser.BlendModes.ADD).setDepth(1.6));
     this.waterfallBlooms = [0, 1, 2].map((index) => this.add.image(GAME_WIDTH * (.2 + index * .3), LAYOUT.lavaY - 28, 'waterfall-bloom').setBlendMode(Phaser.BlendModes.ADD).setDepth(2.6).setAlpha(.8));
+    this.lavaGlowTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-glow').setOrigin(0).setDepth(1.9).setBlendMode(Phaser.BlendModes.ADD);
     this.lavaTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-river').setOrigin(0).setDepth(2);
     this.lavaFront = this.add.tileSprite(-128, LAYOUT.lavaY - 8, GAME_WIDTH + 256, 42, 'lava-surface').setOrigin(0).setDepth(4);
     this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
@@ -218,6 +231,16 @@ export class GameScene extends Phaser.Scene {
       angle: { min: 215, max: 325 }, gravityY: 520, scale: { start: 1.2, end: 0 },
       alpha: { start: 1, end: 0 }, tint: [0xfff4a3, 0xffb000, 0xff4d00], blendMode: 'ADD', emitting: false,
     }).setDepth(12);
+    this.wakeEmitter = this.add.particles(0, 0, 'foundry-spark', {
+      maxParticles: 64, lifespan: { min: 360, max: 760 }, speedX: { min: -115, max: -38 }, speedY: { min: -26, max: 20 },
+      scale: { start: .75, end: 0 }, alpha: { start: .9, end: 0 }, tint: [0x00d2ff, 0xffe066, 0xff6b2b],
+      blendMode: 'ADD', frequency: 32, quantity: 2, emitting: false,
+    }).setDepth(4);
+    this.speedLines = this.add.graphics().setDepth(2.85).setBlendMode(Phaser.BlendModes.ADD);
+    this.lavaSparkPool = Array.from({ length: 36 }, () => ({
+      sprite: this.add.image(-1000, -1000, 'foundry-spark').setVisible(false).setDepth(2.95).setBlendMode(Phaser.BlendModes.ADD),
+      x: -1000, y: -1000, age: 99, life: 1, speed: 0,
+    }));
     this.createDebrisPools();
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
     this.scale.off('resize', this.handleResize, this);
@@ -416,6 +439,18 @@ export class GameScene extends Phaser.Scene {
     this.textures.addCanvas(key, canvas);
   }
   private bakeRiverTextures(): void {
+    this.bakeCanvasTexture('lava-glow', 512, 180, (ctx) => {
+      const glow = ctx.createLinearGradient(0, 0, 0, 180);
+      glow.addColorStop(0, 'rgba(255,220,95,.42)'); glow.addColorStop(.2, 'rgba(255,92,22,.44)');
+      glow.addColorStop(.64, 'rgba(188,25,0,.3)'); glow.addColorStop(1, 'rgba(20,5,12,0)');
+      ctx.fillStyle = glow; ctx.fillRect(0, 0, 512, 180);
+      ctx.globalAlpha = .28;
+      for (let x = 0; x < 512; x += 32) {
+        const y = 18 + Math.sin(x * .034) * 8;
+        ctx.fillStyle = '#ffc447'; ctx.beginPath(); ctx.ellipse(x, y, 18 + (x % 5), 3, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    });
     this.bakeCanvasTexture('lava-river', 512, 180, (ctx) => {
       const g = ctx.createLinearGradient(0, 0, 0, 180); g.addColorStop(0, '#ffe066'); g.addColorStop(0.12, '#ff5500'); g.addColorStop(0.46, '#b81d00'); g.addColorStop(1, '#12050b');
       ctx.fillStyle = g; ctx.fillRect(0, 0, 512, 180);
@@ -492,7 +527,8 @@ export class GameScene extends Phaser.Scene {
   private layout(width: number, height: number): void {
     this.viewportWidth = Math.max(320, width); this.viewportHeight = Math.max(360, height);
     const narrow = width < height * 0.78;
-    this.bargeX = narrow ? width * 0.5 : width * 0.38;
+    this.baseAnchorX = narrow ? width * 0.5 : width * 0.38;
+    this.bargeX = this.baseAnchorX + this.boatSurge.offset;
     this.worldScale = narrow ? Math.min(1, width / 650) : Math.min(1, height / 720);
     this.aimX = this.bargeX + cellCenterX(4) * this.worldScale; this.aimTargetX = this.aimX; this.craneX = this.aimX;
     const riverY = Math.min(height - 118, Math.max(height * 0.76, 300));
@@ -503,6 +539,7 @@ export class GameScene extends Phaser.Scene {
     this.hearthGlow?.setPosition(width / 2, height * .61).setDisplaySize(width * .9, height * .86);
     this.atmosphere?.setPosition(-128, 0).setDisplaySize(width + 256, riverY);
     this.lavaTile?.setPosition(-128, riverY).setSize(width + 256, Math.max(60, height - riverY));
+    this.lavaGlowTile?.setPosition(-128, riverY).setSize(width + 256, Math.max(60, height - riverY));
     this.lavaFront?.setPosition(-128, riverY - 8).setSize(width + 256, 42);
     this.bowSplash?.setPosition(this.bargeX + this.worldScale * LAYOUT.bargeWidth * .47, boatY + 9).setScale(this.worldScale);
     this.farCanyonTile?.setPosition(-128, 0).setSize(width + 256, height);
@@ -667,6 +704,7 @@ export class GameScene extends Phaser.Scene {
       const scoreGain = FORGED_INGOT_VALUE * result.clusters.length * this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
       this.score += scoreGain;
       this.surgeUntil = this.elapsed + SURGE_SECONDS;
+      this.triggerBoatSurge();
       this.distanceMeters += SURGE_DISTANCE;
       this.blocks.forEach((block) => { block.row = Math.max(0, Math.floor(block.row * 0.78)); });
       this.settleAndRecount();
@@ -781,9 +819,66 @@ export class GameScene extends Phaser.Scene {
     if (index < 0) return false;
     const [orb] = this.thermalOrbs.splice(index, 1); orb.sprite.destroy();
     this.score += 250; this.blocks.forEach((block) => { block.mass *= .9; });
+    this.triggerBoatSurge();
     this.sparkEmitter.explode(24, x, y); audio.overdrive();
     this.scene.get('UiScene')?.events.emit('spectacle', '+250 MAGMA BOOST!  LOAD VENTED');
     this.emitHud(); return true;
+  }
+  private triggerBoatSurge(): void {
+    this.lungeElapsed = 0;
+    this.tweens.killTweensOf(this.cameras.main);
+    this.cameras.main.setZoom(1);
+    this.tweens.add({ targets: this.cameras.main, zoom: .965, duration: 190, ease: 'Cubic.Out', yoyo: true, hold: 190 });
+  }
+  private updateBoatSurge(dt: number, timeMs: number): void {
+    this.lungeElapsed += dt;
+    const recovery = Phaser.Math.Clamp(this.lungeElapsed / BOAT_SURGE_RECOVERY_SECONDS, 0, 1);
+    const smoothRecovery = recovery * recovery * (3 - 2 * recovery);
+    const lungeTarget = this.lungeElapsed < BOAT_SURGE_RECOVERY_SECONDS ? BOAT_SURGE_LUNGE_PX * (1 - smoothRecovery) : 0;
+    const waveSurge = Math.sin(timeMs * .0045) * BOAT_WAVE_SURGE_PX;
+    stepBoatSurge(this.boatSurge, dt, lungeTarget + waveSurge);
+    this.bargeX = this.baseAnchorX + this.boatSurge.offset;
+  }
+  private updateLavaFlow(dt: number, timeMs: number): void {
+    this.lavaGlowTile.tilePositionX += this.cruiseSpeed * .85 * dt;
+    this.lavaTile.tilePositionX += this.cruiseSpeed * 1.15 * dt;
+    this.lavaFront.tilePositionX += this.cruiseSpeed * 1.45 * dt;
+    this.lavaFront.setY(this.riverSurfaceY - 8 + Math.sin(timeMs * .0045) * 3.5);
+
+    this.lavaSparkClock += dt;
+    if (this.lavaSparkClock >= .08) {
+      this.lavaSparkClock %= .08;
+      const spark = this.lavaSparkPool.find((entry) => entry.age >= entry.life);
+      if (spark) {
+        spark.age = 0; spark.life = Phaser.Math.FloatBetween(.8, 1.8);
+        spark.x = Phaser.Math.Between(0, Math.max(1, this.viewportWidth));
+        spark.y = this.riverSurfaceY + Phaser.Math.Between(-7, 18);
+        spark.speed = this.cruiseSpeed * Phaser.Math.FloatBetween(1.1, 1.8);
+        spark.sprite.setTint(Phaser.Utils.Array.GetRandom([0xffe066, 0xffa12a, 0x00d2ff]))
+          .setScale(Phaser.Math.FloatBetween(.25, .7)).setAlpha(.9).setVisible(true);
+      }
+    }
+    for (const spark of this.lavaSparkPool) {
+      if (spark.age >= spark.life) continue;
+      spark.age += dt; spark.x -= spark.speed * dt;
+      const fade = 1 - Phaser.Math.Clamp(spark.age / spark.life, 0, 1);
+      spark.sprite.setPosition(spark.x, spark.y + Math.sin(timeMs * .008 + spark.y) * 1.5).setAlpha(fade);
+      if (fade <= 0 || spark.x < -8) spark.sprite.setVisible(false);
+    }
+  }
+  private renderSpeedLines(): void {
+    const intensity = Phaser.Math.Clamp(1 - this.lungeElapsed / .82, 0, 1);
+    this.speedLines.clear();
+    if (intensity <= 0) return;
+    const span = this.viewportWidth + 200;
+    for (let index = 0; index < 18; index += 1) {
+      const travel = index * 173 - this.visualTime * (360 + this.cruiseSpeed * .65);
+      const x = ((travel % span) + span) % span - 100;
+      const y = 150 + (index * 61) % Math.max(1, this.riverSurfaceY - 190);
+      const length = 28 + (index * 29) % 74;
+      this.speedLines.lineStyle(index % 4 === 0 ? 2 : 1, index % 3 === 0 ? 0xffd66b : 0x79eaff, intensity * (.18 + .38 * Math.sin(this.visualTime * 8 + index) ** 2));
+      this.speedLines.lineBetween(x, y, x - length, y);
+    }
   }
   private advanceThermalOrbs(delta: number): void {
     while (this.distanceMeters >= this.nextThermalAt) {
@@ -802,10 +897,15 @@ export class GameScene extends Phaser.Scene {
   }
   private advanceGate(delta: number): void {
     const gateMargin = this.gateHalfWidth() + ENVIRONMENT_OFFSCREEN_BUFFER;
+    while (this.distanceMeters >= this.nextGateAt) {
+      const legProgress = this.distanceMeters % PORT_INTERVAL;
+      if (legProgress > PORT_GATE_SAFE_MIN && legProgress < PORT_GATE_SAFE_MAX) break;
+      this.nextGateAt = this.nextSafeGateAfter(this.nextGateAt);
+    }
     if (this.distanceMeters >= this.nextGateAt && this.gateX < -gateMargin) {
       this.gateClearance = this.nextGateAt < PORT_INTERVAL ? 6 : 5;
       this.gateX = this.viewportWidth + gateMargin;
-      this.nextGateAt += SLAG_GATE_INTERVAL;
+      this.nextGateAt = this.nextSafeGateAfter(this.nextGateAt);
       this.gateVisual.setVisible(true); this.gateClearanceLabel.setVisible(true);
     }
     if (this.gateX >= -gateMargin) {
@@ -826,6 +926,9 @@ export class GameScene extends Phaser.Scene {
           this.blocks = this.blocks.filter((block) => isForgedIngot(block) || !struckColumns.has(block.col) || block.row < this.gateClearance);
           this.settleAndRecount();
           this.barge.angularVelocity -= Phaser.Math.DegToRad(14) * (this.barge.angle >= 0 ? 1 : -1);
+          this.boatSurge.offset -= BRIDGE_RECOIL_PX;
+          this.boatSurge.velocity -= BRIDGE_RECOIL_PX * 3;
+          this.bargeX = this.baseAnchorX + this.boatSurge.offset;
           this.speedDipUntil = this.elapsed + .85;
           this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 55);
           this.spawnLavaSplash(this.bargeX, this.riverSurfaceY - 8, 14);
@@ -836,6 +939,13 @@ export class GameScene extends Phaser.Scene {
         this.gateX = -1000; this.gateVisual.setVisible(false); this.gateClearanceLabel.setVisible(false);
       }
     }
+  }
+  private nextSafeGateAfter(distance: number): number {
+    const leg = Math.floor(distance / PORT_INTERVAL);
+    const safeOffset = Phaser.Math.Clamp(FIRST_SLAG_GATE_DISTANCE % PORT_INTERVAL, PORT_GATE_SAFE_MIN + 1, PORT_GATE_SAFE_MAX - 1);
+    let candidate = leg * PORT_INTERVAL + safeOffset;
+    if (candidate <= distance) candidate += PORT_INTERVAL;
+    return candidate;
   }
   private advanceSmelterHarbor(delta: number): void {
     const harborMargin = this.harborHalfWidth() + ENVIRONMENT_OFFSCREEN_BUFFER;
@@ -902,11 +1012,12 @@ export class GameScene extends Phaser.Scene {
     this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld);
   }
 
-  public update(_time: number, deltaMs: number): void {
+  public update(time: number, deltaMs: number): void {
+    const dt = deltaMs / 1000;
     const delta = Math.min(deltaMs / 1000, 0.05);
     this.visualTime += delta;
-    this.lavaTile.tilePositionX += this.cruiseSpeed * delta * .013;
-    this.lavaFront.tilePositionX += this.cruiseSpeed * delta * .018;
+    this.updateBoatSurge(dt, time);
+    this.updateLavaFlow(dt, time);
     this.farCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .12;
     this.midCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .32;
     this.nearCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .54;
@@ -945,6 +1056,20 @@ export class GameScene extends Phaser.Scene {
         this.steamEmitter.explode(7, stern.x, stern.y - 18);
       }
     } else this.loadVentClock = 0;
+    const stern = this.worldPosition(-LAYOUT.bargeWidth * .43, 26);
+    this.wakeEmitter.setPosition(stern.x, stern.y);
+    this.wakeEmitter.setFrequency(Phaser.Math.Clamp(54 - this.cruiseSpeed * .08, 14, 48), Phaser.Math.Clamp(1 + Math.floor(this.cruiseSpeed / 180), 1, 3));
+    this.wakeEmitter.emitting = this.started && !this.gameOver;
+    if (this.started && !this.gameOver) {
+      this.bowDropletClock += delta;
+      const dropletPeriod = Math.max(.065, .28 - this.cruiseSpeed * .00045);
+      while (this.bowDropletClock >= dropletPeriod) {
+        this.bowDropletClock -= dropletPeriod;
+        const prow = this.worldPosition(LAYOUT.bargeWidth * .47, 26);
+        const count = Phaser.Math.Clamp(Math.floor(this.cruiseSpeed / 130), 1, 4);
+        this.lavaSplashEmitter.explode(count, prow.x, prow.y);
+      }
+    }
     if (overdrive || surge) {
       this.barge.angularVelocity *= Math.exp(-delta * (overdrive ? 5.5 : 2.8));
       this.barge.angle *= Math.exp(-delta * (overdrive ? 2.8 : 1.35));
@@ -978,13 +1103,18 @@ export class GameScene extends Phaser.Scene {
   }
 
   private renderWorld(): void {
+    this.renderSpeedLines();
     this.waterfallTiles.forEach((waterfall, index) => waterfall.setAlpha(.88 + .08 * Math.sin(this.visualTime * 3 + index)));
     this.waterfallBlooms.forEach((bloom) => bloom.setAlpha(.62 + .24 * Math.sin(this.visualTime * 4)));
     const boatY = this.barge.y ?? this.riverSurfaceY - 24;
     this.bargeVisual.setPosition(this.bargeX, boatY).setRotation(this.barge.angle);
-    this.bowSplash.setPosition(this.bargeX + this.worldScale * LAYOUT.bargeWidth * .47, boatY + 8 + Math.sin(this.visualTime * 8) * 3).setRotation(this.barge.angle).setScale(this.worldScale).setAlpha(.58 + Math.sin(this.visualTime * 8) * .25);
+    const prow = this.worldPosition(LAYOUT.bargeWidth * .47, 8 + Math.sin(this.visualTime * 8) * 3);
+    this.bowSplash.setPosition(prow.x, prow.y).setRotation(this.barge.angle).setScale(this.worldScale).setAlpha(.58 + Math.sin(this.visualTime * 8) * .25);
     const surgeActive = this.elapsed < this.surgeUntil;
-    this.surgeFlame.setVisible(surgeActive).setAlpha(.75 + Math.sin(this.visualTime * 20) * .22);
+    const lungeFlare = Phaser.Math.Clamp(1 - this.lungeElapsed / .82, 0, 1);
+    this.surgeFlame.setVisible(surgeActive || lungeFlare > .01)
+      .setAlpha(Math.max(surgeActive ? .75 + Math.sin(this.visualTime * 20) * .22 : 0, .48 + lungeFlare * .52))
+      .setScale(1 + lungeFlare * .45);
     this.bargeVisual.setDepth(3);
     const loadRatio = hullLoadRatio(this.blocks, HULL_CRITICAL_MASS), warning = loadRatio >= HULL_WARNING_RATIO;
     const beaconPosition = this.worldPosition(-LAYOUT.bargeWidth * .34, -17);
