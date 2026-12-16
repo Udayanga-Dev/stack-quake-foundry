@@ -43,7 +43,7 @@ export const PHYSICS = {
   debrisGravity: 980, gateDebrisMinX: -440, gateDebrisMaxX: -240,
 } as const;
 export const LAYOUT = {
-  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: -25, gridY: 493, craneY: 112, hammerY: 152,
+  bargeY: BARGE_CENTER_Y, bargeWidth: 590, bargeHeight: 136, deckOffset: -25, gridY: 493, craneY: 88, hammerY: 138,
   lavaY: 605, lavaAmplitude: 8, gridPadding: 14, keelY: 545,
   dropXMin: BARGE_CENTER_X - (GRID_COLUMNS - 1) * CELL_SIZE / 2,
   dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,
