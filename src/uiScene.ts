@@ -1,14 +1,103 @@
 import Phaser from 'phaser';
+import { BUFFS, GAME_HEIGHT, GAME_WIDTH, HAMMER_COOLDOWN, PALETTE, TIP_ANGLE } from './config';
+
+interface HudState { score: number; combo: number; angle: number; best: number; started: boolean; cooldown: number; welds: number; muted: boolean; }
+type Buff = typeof BUFFS[number];
 
 export class UiScene extends Phaser.Scene {
-  public constructor() {
-    super('UiScene');
-  }
+  private scoreText!: Phaser.GameObjects.Text;
+  private bestText!: Phaser.GameObjects.Text;
+  private comboText!: Phaser.GameObjects.Text;
+  private tiltText!: Phaser.GameObjects.Text;
+  private smashRing!: Phaser.GameObjects.Graphics;
+  private smashButton!: Phaser.GameObjects.Container;
+  private smashLabel!: Phaser.GameObjects.Text;
+  private overlay?: Phaser.GameObjects.Container;
+  private state: HudState = { score: 0, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false };
 
+  public constructor() { super('UiScene'); }
   public create(): void {
-    this.add.text(24, 24, 'SCORE  0', {
-      fontFamily: 'sans-serif', fontSize: '22px', color: '#FFFFFF',
-      backgroundColor: '#1E2430', padding: { x: 12, y: 8 },
+    this.scoreText = this.add.text(28, 28, '000000', { fontFamily: 'sans-serif', fontSize: '36px', color: '#FFFFFF', fontStyle: 'bold' });
+    this.add.text(30, 70, 'SCORE', { fontFamily: 'sans-serif', fontSize: '13px', color: '#AAB4C5', letterSpacing: 3 });
+    this.bestText = this.add.text(GAME_WIDTH - 30, 34, 'BEST  0', { fontFamily: 'sans-serif', fontSize: '16px', color: '#AAB4C5' }).setOrigin(1, 0);
+    this.comboText = this.add.text(30, 111, 'COMBO  ×1', { fontFamily: 'sans-serif', fontSize: '18px', color: '#FFB800', fontStyle: 'bold' });
+    this.tiltText = this.add.text(GAME_WIDTH / 2, 164, 'KEEL  0.0°', { fontFamily: 'sans-serif', fontSize: '15px', color: '#38BDF8', fontStyle: 'bold' }).setOrigin(0.5);
+    const muteBg = this.add.rectangle(GAME_WIDTH - 58, 105, 76, 40, 0x1e2430, 0.95).setStrokeStyle(1, 0x526071).setInteractive({ useHandCursor: true });
+    const muteText = this.add.text(GAME_WIDTH - 58, 105, 'SOUND', { fontFamily: 'sans-serif', fontSize: '12px', color: '#FFFFFF', fontStyle: 'bold' }).setOrigin(0.5);
+    muteBg.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
+    this.add.text(GAME_WIDTH / 2, 700, 'A / D  MOVE     S  DROP     SPACE  SMASH', { fontFamily: 'sans-serif', fontSize: '14px', color: '#728095', letterSpacing: 1 }).setOrigin(0.5);
+    this.smashRing = this.add.graphics().setDepth(21);
+    this.smashButton = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 106).setDepth(20);
+    const bg = this.add.graphics(); bg.fillStyle(0x252d3a, 1).fillRoundedRect(-280, -54, 560, 108, 20); bg.lineStyle(2, 0xffb800, 0.7).strokeRoundedRect(-280, -54, 560, 108, 20);
+    this.smashLabel = this.add.text(0, -2, 'HYDRAULIC SMASH', { fontFamily: 'sans-serif', fontSize: '27px', color: '#FFFFFF', fontStyle: 'bold', letterSpacing: 2 }).setOrigin(0.5);
+    this.smashButton.add([bg, this.smashLabel]).setSize(560, 108).setInteractive(new Phaser.Geom.Rectangle(-280, -54, 560, 108), Phaser.Geom.Rectangle.Contains);
+    this.smashButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('smash'));
+    this.events.on('hud', (state: HudState) => this.updateHud(state));
+    this.events.on('cooldown', (value: number) => this.drawCooldown(value));
+    this.events.on('danger', (danger: boolean) => this.tiltText.setColor(danger ? '#FF4D1A' : '#38BDF8'));
+    this.events.on('wave', (buffs: Buff[]) => this.showWave(buffs));
+    this.events.on('gameover', (score: number, best: number, revived: boolean) => this.showGameOver(score, best, revived));
+    this.events.on('revived', () => this.clearOverlay());
+    this.scene.get('GameScene').events.emit('requestHud');
+  }
+  private updateHud(state: HudState): void {
+    this.state = state;
+    this.scoreText.setText(Math.floor(state.score).toString().padStart(6, '0'));
+    this.bestText.setText(`BEST  ${Math.floor(state.best)}`);
+    this.comboText.setText(`COMBO  ×${state.combo}`);
+    const degrees = Phaser.Math.RadToDeg(state.angle);
+    const danger = Math.abs(state.angle) >= TIP_ANGLE * 23 / 30;
+    this.tiltText.setText(`KEEL  ${degrees >= 0 ? '+' : ''}${degrees.toFixed(1)}°`).setColor(danger ? '#FF4D1A' : Math.abs(degrees) >= 13 ? '#FFB800' : '#38BDF8');
+    this.smashLabel.setText(state.cooldown >= 1 ? 'HYDRAULIC SMASH' : `SMASH READY IN  ${(HAMMER_COOLDOWN * (1 - state.cooldown)).toFixed(1)}s`);
+    this.smashLabel.setColor(state.cooldown >= 1 ? '#FFFFFF' : '#AAB4C5');
+    this.drawCooldown(state.cooldown);
+    if (!state.started && !this.overlay) this.showStartHint();
+    const mute = this.children.list.find((child) => child instanceof Phaser.GameObjects.Text && child.text === 'SOUND') as Phaser.GameObjects.Text | undefined;
+    mute?.setText(state.muted ? 'MUTED' : 'SOUND');
+  }
+  private drawCooldown(value: number): void {
+    if (!this.smashRing) return;
+    this.smashRing.clear(); this.smashRing.lineStyle(5, 0xffb800, 0.9);
+    this.smashRing.beginPath(); this.smashRing.arc(GAME_WIDTH / 2, GAME_HEIGHT - 106, 266, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Phaser.Math.Clamp(value, 0, 1)); this.smashRing.strokePath();
+  }
+  private showStartHint(): void {
+    const hint = this.add.text(GAME_WIDTH / 2, 560, 'TAP TO DROP YOUR FIRST INGOT', { fontFamily: 'sans-serif', fontSize: '19px', color: '#FFB800', fontStyle: 'bold', letterSpacing: 2 }).setOrigin(0.5).setDepth(12);
+    this.time.delayedCall(1800, () => { if (hint.active) hint.destroy(); });
+  }
+  private showWave(buffs: Buff[]): void {
+    this.clearOverlay();
+    this.overlay = this.add.container(0, 0).setDepth(50);
+    const veil = this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x080a0f, 0.9);
+    this.overlay.add(veil);
+    this.overlay.add(this.add.text(GAME_WIDTH / 2, 390, 'TEMPERING WAVE', { fontFamily: 'sans-serif', fontSize: '34px', color: '#FFB800', fontStyle: 'bold', letterSpacing: 3 }).setOrigin(0.5));
+    this.overlay.add(this.add.text(GAME_WIDTH / 2, 438, `${this.state.welds} WELDS  /  SELECT AN UPGRADE`, { fontFamily: 'sans-serif', fontSize: '15px', color: '#AAB4C5', letterSpacing: 2 }).setOrigin(0.5));
+    buffs.forEach((buff, index) => {
+      const x = GAME_WIDTH / 2 + (index ? 150 : -150);
+      const card = this.add.container(x, 605);
+      const cardBg = this.add.rectangle(0, 0, 258, 228, 0x1e2430, 1).setStrokeStyle(2, 0xffb800).setInteractive({ useHandCursor: true });
+      card.add(cardBg);
+      card.add(this.add.text(0, -48, this.buffIcon(buff.id), { fontFamily: 'sans-serif', fontSize: '38px', color: '#FFB800' }).setOrigin(0.5));
+      card.add(this.add.text(0, 12, buff.title, { fontFamily: 'sans-serif', fontSize: '20px', color: '#FFFFFF', fontStyle: 'bold', align: 'center' }).setOrigin(0.5));
+      card.add(this.add.text(0, 57, buff.detail, { fontFamily: 'sans-serif', fontSize: '14px', color: '#AAB4C5', align: 'center' }).setOrigin(0.5));
+      cardBg.on('pointerdown', () => this.scene.get('GameScene').events.emit('buff', buff.id));
+      this.overlay?.add(card);
     });
   }
+  private buffIcon(id: string): string { return ({ keel: '⬡', vent: '◉', clamp: '↔', turbo: 'ϟ' } as Record<string, string>)[id] ?? '✦'; }
+  private showGameOver(score: number, best: number, revived: boolean): void {
+    this.clearOverlay(); this.overlay = this.add.container(0, 0).setDepth(60);
+    this.overlay.add(this.add.rectangle(GAME_WIDTH / 2, GAME_HEIGHT / 2, GAME_WIDTH, GAME_HEIGHT, 0x080a0f, 0.88));
+    this.overlay.add(this.add.text(GAME_WIDTH / 2, 365, 'BARGE LOST', { fontFamily: 'sans-serif', fontSize: '40px', color: '#FF4D1A', fontStyle: 'bold', letterSpacing: 3 }).setOrigin(0.5));
+    this.overlay.add(this.add.text(GAME_WIDTH / 2, 447, `SCORE  ${Math.floor(score)}`, { fontFamily: 'sans-serif', fontSize: '24px', color: '#FFFFFF' }).setOrigin(0.5));
+    this.overlay.add(this.add.text(GAME_WIDTH / 2, 490, `BEST  ${Math.floor(best)}`, { fontFamily: 'sans-serif', fontSize: '17px', color: '#FFB800' }).setOrigin(0.5));
+    this.addAction(this.overlay, 590, 'RESTART  ·  SPACE / TAP', () => this.scene.get('GameScene').events.emit('retry'));
+    if (!revived) this.addAction(this.overlay, 680, 'EMERGENCY STABILIZER', () => this.scene.get('GameScene').events.emit('revive'));
+    this.addAction(this.overlay, 770, 'DOUBLE FINAL SCORE', () => this.scene.get('GameScene').events.emit('doubleScore'));
+  }
+  private addAction(parent: Phaser.GameObjects.Container, y: number, label: string, action: () => void): void {
+    const bg = this.add.rectangle(GAME_WIDTH / 2, y, 430, 62, 0x1e2430).setStrokeStyle(2, 0xffb800).setInteractive({ useHandCursor: true });
+    const text = this.add.text(GAME_WIDTH / 2, y, label, { fontFamily: 'sans-serif', fontSize: '17px', color: '#FFFFFF', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5);
+    bg.on('pointerdown', action); parent.add([bg, text]);
+  }
+  private clearOverlay(): void { this.overlay?.destroy(true); this.overlay = undefined; }
 }
