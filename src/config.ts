@@ -1,20 +1,22 @@
-export const GAME_WIDTH = 900;
-export const GAME_HEIGHT = 1200;
-export const BARGE_CENTER_X = 450;
+export const GAME_WIDTH = 1280;
+export const GAME_HEIGHT = 720;
+export const BARGE_CENTER_X = 640;
+export const BARGE_CENTER_Y = 485;
 export const GRID_COLUMNS = 8;
-export const GRID_ROWS = 12;
-export const CELL_SIZE = 62;
-export const BLOCK_WIDTH = 58;
-export const BLOCK_HEIGHT = 50;
+export const GRID_ROWS = 6;
+export const CELL_SIZE = 66;
+export const BLOCK_WIDTH = 62;
+export const BLOCK_HEIGHT = 46;
+export const BLOCK_ROW_STEP = 48;
 export const HITBOX_SCALE = 0.92;
-export const TIP_ANGLE = 0.5236;
+export const MAX_TILT_DEG = 30;
+export const TIP_ANGLE = MAX_TILT_DEG * Math.PI / 180;
 export const DROP_MIN_SECONDS = 1.15;
 export const DROP_BASE_SECONDS = 2.6;
 export const DROP_RAMP_PER_SECOND = 0.012;
 export const HAMMER_COOLDOWN = 0.65;
 export const HIT_STOP_MS = 65;
 export const SHAKE_MS = 150;
-export const CAMERA_ZOOM_MIN = 0.86;
 export const WAVE_WELDS = 5;
 export const COLORS = ['#38BDF8', '#A855F7', '#10B981', '#F43F5E'] as const;
 export const PALETTE = {
@@ -23,14 +25,16 @@ export const PALETTE = {
   TEXT: '#F2F5FA', MUTED: '#AAB4C5', STABLE: '#38BDF8', CAUTION: '#FFB800', DANGER: '#FF4D1A',
 } as const;
 export const PHYSICS = {
-  gravity: 1.15, buoyancy: 26, magmaDamping: 7.5, baseInertia: 3.2, standardMass: 1,
+  gravity: 1.10, buoyancy: 28.0, magmaDamping: 8.0, baseInertia: 3.2, standardMass: 1,
   ingotMass: 1.6, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1, buffPull: 1,
   blockFriction: 0.92, angularLimit: 2.2,
 } as const;
 export const LAYOUT = {
-  bargeY: 812, bargeWidth: 496, bargeHeight: 46, gridY: 789, craneY: 205, hammerY: 145,
-  lavaY: 1040, lavaAmplitude: 12, gridPadding: 14, keelY: 880,
-  dropXMin: 170, dropXMax: 730, laserTop: 175, laserBottom: 760,
+  bargeY: BARGE_CENTER_Y, bargeWidth: 528, bargeHeight: 44, gridY: 463, craneY: 148, hammerY: 78,
+  lavaY: 605, lavaAmplitude: 8, gridPadding: 14, keelY: 530,
+  dropXMin: BARGE_CENTER_X - (GRID_COLUMNS - 1) * CELL_SIZE / 2,
+  dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,
+  laserTop: 176, laserBottom: 438,
 } as const;
 export const AUDIO = {
   landStartHz: 180, landEndHz: 95, landDuration: 0.09, landClankHz: 740,
