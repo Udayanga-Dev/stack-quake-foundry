@@ -2,17 +2,17 @@ export const GAME_WIDTH = 900;
 export const GAME_HEIGHT = 1200;
 export const GRID_COLUMNS = 8;
 export const GRID_ROWS = 12;
-export const CELL_SIZE = 48;
-export const BLOCK_WIDTH = 48;
-export const BLOCK_HEIGHT = 44;
+export const CELL_SIZE = 62;
+export const BLOCK_WIDTH = 58;
+export const BLOCK_HEIGHT = 50;
 export const HITBOX_SCALE = 0.92;
 export const TIP_ANGLE = 0.5236;
 export const DROP_MIN_SECONDS = 1.15;
 export const DROP_BASE_SECONDS = 2.6;
 export const DROP_RAMP_PER_SECOND = 0.012;
 export const HAMMER_COOLDOWN = 0.65;
-export const HIT_STOP_MS = 60;
-export const SHAKE_MS = 140;
+export const HIT_STOP_MS = 65;
+export const SHAKE_MS = 150;
 export const CAMERA_ZOOM_MIN = 0.86;
 export const WAVE_WELDS = 5;
 export const COLORS = ['#38BDF8', '#A855F7', '#10B981', '#F43F5E'] as const;
@@ -22,14 +22,14 @@ export const PALETTE = {
   TEXT: '#F2F5FA', MUTED: '#AAB4C5', STABLE: '#38BDF8', CAUTION: '#FFB800', DANGER: '#FF4D1A',
 } as const;
 export const PHYSICS = {
-  gravity: 1.45, buoyancy: 14, magmaDamping: 4.2, baseInertia: 3.2, standardMass: 1,
-  ingotMass: 1.6, smashImpulse: 0.55, missImpulse: 0.18, centerPull: 0.25, buffPull: 0.4,
+  gravity: 1.15, buoyancy: 26, magmaDamping: 7.5, baseInertia: 3.2, standardMass: 1,
+  ingotMass: 1.6, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1, buffPull: 1,
   blockFriction: 0.92, angularLimit: 2.2,
 } as const;
 export const LAYOUT = {
-  bargeY: 820, bargeWidth: 500, bargeHeight: 36, gridY: 785, craneY: 210,
-  lavaY: 1050, lavaAmplitude: 12, gridPadding: 14, keelY: 880,
-  dropXMin: 258, dropXMax: 642, laserTop: 230, laserBottom: 770,
+  bargeY: 812, bargeWidth: 496, bargeHeight: 46, gridY: 789, craneY: 135,
+  lavaY: 1040, lavaAmplitude: 12, gridPadding: 14, keelY: 880,
+  dropXMin: 233, dropXMax: 667, laserTop: 175, laserBottom: 760,
 } as const;
 export const AUDIO = {
   landStartHz: 180, landEndHz: 95, landDuration: 0.09, landClankHz: 740,

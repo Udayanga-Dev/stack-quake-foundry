@@ -22,18 +22,20 @@ export class UiScene extends Phaser.Scene {
     this.bestText = this.add.text(GAME_WIDTH - 30, 34, 'BEST  0', { fontFamily: 'sans-serif', fontSize: '16px', color: '#AAB4C5' }).setOrigin(1, 0);
     this.comboText = this.add.text(30, 111, 'COMBO  ×1', { fontFamily: 'sans-serif', fontSize: '18px', color: '#FFB800', fontStyle: 'bold' });
     this.tiltText = this.add.text(GAME_WIDTH / 2, 164, 'KEEL  0.0°', { fontFamily: 'sans-serif', fontSize: '15px', color: '#38BDF8', fontStyle: 'bold' }).setOrigin(0.5);
-    const muteBg = this.add.rectangle(GAME_WIDTH - 58, 105, 76, 40, 0x1e2430, 0.95).setStrokeStyle(1, 0x526071).setInteractive({ useHandCursor: true });
-    const muteText = this.add.text(GAME_WIDTH - 58, 105, 'SOUND', { fontFamily: 'sans-serif', fontSize: '12px', color: '#FFFFFF', fontStyle: 'bold' }).setOrigin(0.5);
+    const muteBg = this.add.rectangle(GAME_WIDTH - 42, 38, 36, 36, 0x1e2430, 0.95).setStrokeStyle(1, 0x526071).setInteractive({ useHandCursor: true });
+    const muteText = this.add.text(GAME_WIDTH - 42, 38, '♫', { fontFamily: 'sans-serif', fontSize: '18px', color: '#FFFFFF', fontStyle: 'bold' }).setOrigin(0.5);
     muteBg.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
-    this.add.text(GAME_WIDTH / 2, 700, 'A / D  MOVE     S  DROP     SPACE  SMASH', { fontFamily: 'sans-serif', fontSize: '14px', color: '#728095', letterSpacing: 1 }).setOrigin(0.5);
+    this.add.text(GAME_WIDTH / 2, 106, 'A / D OR DRAG: AIM   |   S / RELEASE: DROP   |   SPACE / BUTTON: SMASH', { fontFamily: 'sans-serif', fontSize: '12px', color: '#728095', letterSpacing: 1 }).setOrigin(0.5);
     this.smashRing = this.add.graphics().setDepth(21);
-    this.smashButton = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 106).setDepth(20);
-    const bg = this.add.graphics(); bg.fillStyle(0x252d3a, 1).fillRoundedRect(-410, -54, 820, 108, 20); bg.lineStyle(2, 0xffb800, 0.7).strokeRoundedRect(-410, -54, 820, 108, 20);
-    this.smashLabel = this.add.text(0, -2, 'HYDRAULIC SMASH', { fontFamily: 'sans-serif', fontSize: '27px', color: '#FFFFFF', fontStyle: 'bold', letterSpacing: 2 }).setOrigin(0.5);
-    this.smashButton.add([bg, this.smashLabel]).setSize(820, 108).setInteractive(new Phaser.Geom.Rectangle(-410, -54, 820, 108), Phaser.Geom.Rectangle.Contains);
+    this.smashButton = this.add.container(GAME_WIDTH / 2, 1125).setDepth(20);
+    const bg = this.add.graphics(); bg.fillStyle(0x252d3a, 1).fillRoundedRect(-280, -42, 560, 84, 15); bg.lineStyle(2, 0xffb800, 0.7).strokeRoundedRect(-280, -42, 560, 84, 15);
+    this.smashLabel = this.add.text(0, -4, 'HYDRAULIC SMASH', { fontFamily: 'sans-serif', fontSize: '22px', color: '#FFFFFF', fontStyle: 'bold', letterSpacing: 2 }).setOrigin(0.5);
+    this.smashButton.add([bg, this.smashLabel]).setSize(560, 84).setInteractive(new Phaser.Geom.Rectangle(-280, -42, 560, 84), Phaser.Geom.Rectangle.Contains);
     this.smashButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('smash'));
     this.events.on('hud', (state: HudState) => this.updateHud(state));
     this.events.on('cooldown', (value: number) => this.drawCooldown(value));
+    this.events.on('weldReady', (ready: boolean) => { this.smashButton.setData('weldReady', ready); this.updateButton(); });
+    this.events.on('scorePopup', (score: number, combo: number) => this.showScorePopup(score, combo));
     this.events.on('danger', (danger: boolean) => this.tiltText.setColor(danger ? '#FF4D1A' : '#38BDF8'));
     this.events.on('wave', (buffs: Buff[]) => this.showWave(buffs));
     this.events.on('gameover', (score: number, best: number, revived: boolean, doubled: boolean) => this.showGameOver(score, best, revived, doubled));
@@ -48,21 +50,35 @@ export class UiScene extends Phaser.Scene {
     const degrees = Phaser.Math.RadToDeg(state.angle);
     const danger = Math.abs(state.angle) >= TIP_ANGLE * 23 / 30;
     this.tiltText.setText(`KEEL  ${degrees >= 0 ? '+' : ''}${degrees.toFixed(1)}°`).setColor(danger ? '#FF4D1A' : Math.abs(degrees) >= 13 ? '#FFB800' : '#38BDF8');
-    this.smashLabel.setText(state.cooldown >= 1 ? 'HYDRAULIC SMASH' : `SMASH READY IN  ${(HAMMER_COOLDOWN * (1 - state.cooldown)).toFixed(1)}s`);
-    this.smashLabel.setColor(state.cooldown >= 1 ? '#FFFFFF' : '#AAB4C5');
+    this.updateButton();
     this.drawCooldown(state.cooldown);
     if (!state.started && !this.overlay) this.showStartHint();
-    const mute = this.children.list.find((child) => child instanceof Phaser.GameObjects.Text && child.text === 'SOUND') as Phaser.GameObjects.Text | undefined;
-    mute?.setText(state.muted ? 'MUTED' : 'SOUND');
+    const mute = this.children.list.find((child) => child instanceof Phaser.GameObjects.Text && (child.text === '♫' || child.text === '×')) as Phaser.GameObjects.Text | undefined;
+    mute?.setText(state.muted ? '×' : '♫');
+  }
+  private updateButton(): void {
+    const ready = this.state.cooldown >= 1, weld = Boolean(this.smashButton?.getData('weldReady'));
+    this.smashLabel.setText(weld ? 'SMASH — WELD READY!' : ready ? 'HYDRAULIC SMASH' : `SMASH READY IN ${(HAMMER_COOLDOWN * (1 - this.state.cooldown)).toFixed(1)}s`);
+    this.smashLabel.setColor(weld ? '#FFB800' : ready ? '#FFFFFF' : '#AAB4C5');
+    const frame = this.smashButton?.list[0] as Phaser.GameObjects.Graphics | undefined;
+    if (frame) {
+      frame.clear().fillStyle(weld ? 0x342a15 : 0x252d3a, 1).fillRoundedRect(-280, -42, 560, 84, 15);
+      frame.lineStyle(weld ? 3 : 2, weld ? 0xffb800 : 0x526071, weld ? 0.8 + Math.sin(this.time.now / 110) * 0.2 : 0.8).strokeRoundedRect(-280, -42, 560, 84, 15);
+    }
   }
   private drawCooldown(value: number): void {
     if (!this.smashRing) return;
-    this.smashRing.clear(); this.smashRing.lineStyle(5, 0xffb800, 0.9);
-    this.smashRing.beginPath(); this.smashRing.arc(GAME_WIDTH / 2, GAME_HEIGHT - 106, 266, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Phaser.Math.Clamp(value, 0, 1)); this.smashRing.strokePath();
+    const fill = 548 * Phaser.Math.Clamp(value, 0, 1);
+    this.smashRing.clear().fillStyle(0x080a0f, 0.75).fillRoundedRect(GAME_WIDTH / 2 - 274, 1150, 548, 12, 6);
+    if (fill > 0) this.smashRing.fillStyle(this.smashButton.getData('weldReady') ? 0xffb800 : 0x38bdf8, 0.95).fillRoundedRect(GAME_WIDTH / 2 - 274, 1150, fill, 12, 6);
   }
   private showStartHint(): void {
     const hint = this.add.text(GAME_WIDTH / 2, 560, 'TAP TO DROP YOUR FIRST INGOT', { fontFamily: 'sans-serif', fontSize: '19px', color: '#FFB800', fontStyle: 'bold', letterSpacing: 2 }).setOrigin(0.5).setDepth(12);
     this.time.delayedCall(1800, () => { if (hint.active) hint.destroy(); });
+  }
+  private showScorePopup(score: number, combo: number): void {
+    const popup = this.add.text(GAME_WIDTH / 2, 720, `+${score}   COMBO x${combo}`, { fontFamily: 'sans-serif', fontSize: '24px', color: '#FFB800', fontStyle: 'bold', stroke: '#11151d', strokeThickness: 5 }).setOrigin(0.5).setDepth(35);
+    this.tweens.add({ targets: popup, y: 660, alpha: 0, duration: 850, ease: 'Cubic.Out', onComplete: () => popup.destroy() });
   }
   private showWave(buffs: Buff[]): void {
     this.clearOverlay();
