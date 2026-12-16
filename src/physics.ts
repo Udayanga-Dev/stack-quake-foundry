@@ -2,6 +2,7 @@ import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE 
 
 export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; }
 export interface BargeState { angle: number; angularVelocity: number; }
+export interface CruiseState { distanceMeters: number; speed: number; }
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
 
 export function cellCenterX(col: number): number { return (col - (GRID_COLUMNS - 1) / 2) * CELL_SIZE; }
@@ -18,6 +19,15 @@ export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeco
   state.angularVelocity = Math.max(-PHYSICS.angularLimit, Math.min(PHYSICS.angularLimit, state.angularVelocity + acceleration * dt));
   state.angle += state.angularVelocity * dt;
   return Math.abs(state.angle) >= TIP_ANGLE || blocks.some((block) => block.row >= GRID_ROWS);
+}
+
+export function stepCruise(state: CruiseState, deltaSeconds: number, overdrive: boolean, surge: boolean): number {
+  state.speed = 110 + Math.min(115, Math.sqrt(state.distanceMeters) * 2.1);
+  if (surge) state.speed *= 1.7;
+  if (overdrive) state.speed *= 2;
+  const travelled = state.speed * deltaSeconds * 0.12;
+  state.distanceMeters += travelled;
+  return travelled;
 }
 
 export function settleBlocks(blocks: Block[]): void {

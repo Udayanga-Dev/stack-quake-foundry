@@ -1,8 +1,8 @@
 import Phaser from 'phaser';
-import { BARGE_CENTER_X, BARGE_CENTER_Y, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, LAYOUT, PALETTE, PHYSICS, SHAKE_MS, STORAGE_BEST_KEY, TIP_ANGLE, VFX } from './config';
+import { BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, LAYOUT, OVERDRIVE_SECONDS, PALETTE, PHYSICS, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { audio } from './audio';
-import { blocksAt, cellCenterX, findWeldClusters, stepBarge, type Block, type BargeState, weldBlocks } from './physics';
-import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
+import { cellCenterX, findWeldClusters, settleBlocks, stepBarge, stepCruise, type Block, type BargeState, weldBlocks } from './physics';
+import { commercialBreak, gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
 export class GameScene extends Phaser.Scene {
   private blocks: Block[] = [];
@@ -12,8 +12,28 @@ export class GameScene extends Phaser.Scene {
   private elapsed = 0;
   private visualTime = 0;
   private magmaBurstClock = 0;
+  private trailClock = 0;
   private smashClock = 0;
   private score = 0;
+  private distanceMeters = 0;
+  private cruiseSpeed = BASE_CRUISE_SPEED;
+  private surgeUntil = 0;
+  private invulnerableUntil = 0;
+  private rescuePrompt = false;
+  private retries = 0;
+  private nextGateAt = SLAG_GATE_INTERVAL;
+  private gateX = -1000;
+  private gateClearance = 5;
+  private viewportWidth = GAME_WIDTH;
+  private viewportHeight = GAME_HEIGHT;
+  private riverSurfaceY: number = LAYOUT.lavaY;
+  private bargeX = BARGE_CENTER_X;
+  private worldScale = 1;
+  private lavaTile!: Phaser.GameObjects.TileSprite;
+  private cavernTile!: Phaser.GameObjects.TileSprite;
+  private gateVisual!: Phaser.GameObjects.Image;
+  private bowSplash!: Phaser.GameObjects.Image;
+  private surgeFlame!: Phaser.GameObjects.Image;
   private totalWelds = 0;
   private combo = 1;
   private best = 0;
@@ -29,15 +49,10 @@ export class GameScene extends Phaser.Scene {
   private hasValidWeld = false;
   private dropInProgress = false;
   private colorBag: string[] = [];
-  private gfx!: Phaser.GameObjects.Graphics;
-  private magma!: Phaser.GameObjects.Graphics;
-  private magmaGlow!: Phaser.GameObjects.Graphics;
   private bargeVisual!: Phaser.GameObjects.Container;
   private crane!: Phaser.GameObjects.Container;
   private hammer!: Phaser.GameObjects.Container;
-  private gridGraphics!: Phaser.GameObjects.Graphics;
   private bargeHull!: Phaser.GameObjects.Image;
-  private bargeEffects!: Phaser.GameObjects.Graphics;
   private blockSprites: Phaser.GameObjects.Image[] = [];
   private ghostSprite!: Phaser.GameObjects.Image;
   private sparkEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -50,12 +65,13 @@ export class GameScene extends Phaser.Scene {
     this.tweens.killAll();
     this.time.removeAllEvents();
     for (const event of ['smash', 'retry', 'revive', 'doubleScore', 'mute', 'requestHud']) this.events.off(event);
-    this.input.off('pointermove'); this.input.off('pointerdown');
+    this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.blocks = []; this.barge = { angle: 0, angularVelocity: 0 };
     this.started = false; this.gameOver = false;
     this.elapsed = 0; this.visualTime = 0; this.magmaBurstClock = 0; this.smashClock = 0;
     this.score = 0; this.totalWelds = 0; this.combo = 1; this.overdriveUntil = 0;
+    this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.nextGateAt = SLAG_GATE_INTERVAL; this.gateX = -1000;
     this.buoyancy = PHYSICS.buoyancy; this.centerPull = PHYSICS.centerPull; this.cooldownScale = 1;
     this.revived = false; this.doubledScore = false; this.aimX = BARGE_CENTER_X + CELL_SIZE / 2; this.craneX = BARGE_CENTER_X + CELL_SIZE / 2;
     this.currentColor = COLORS[0]; this.colorBag = []; this.hasValidWeld = false; this.dropInProgress = false;
@@ -63,18 +79,29 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.setZoom(1); this.cameras.main.resetFX();
     try { this.best = Number(globalThis.localStorage?.getItem(STORAGE_BEST_KEY) ?? 0) || 0; } catch { this.best = 0; }
     this.createCraftTextures();
+    this.bakeRiverTextures();
     this.drawFoundry();
-    this.magma = this.add.graphics();
-    this.magmaGlow = this.add.graphics().setBlendMode(Phaser.BlendModes.ADD).setDepth(2);
-    this.gridGraphics = this.add.graphics().setDepth(8);
+    this.cavernTile = this.add.tileSprite(0, 260, GAME_WIDTH, 520, 'cavern-parallax').setOrigin(0).setDepth(0).setAlpha(0.72);
+    this.lavaTile = this.add.tileSprite(0, LAYOUT.lavaY, GAME_WIDTH, GAME_HEIGHT - LAYOUT.lavaY, 'lava-river').setOrigin(0).setDepth(2);
     this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
     this.bargeHull = this.add.image(0, 0, 'barge-hull').setDisplaySize(LAYOUT.bargeWidth, LAYOUT.bargeHeight);
-    this.bargeEffects = this.add.graphics(); this.bargeVisual.add([this.bargeHull, this.bargeEffects]);
+    this.bakeCanvasTexture('bow-splash', 120, 70, (ctx) => {
+      const glow = ctx.createRadialGradient(65, 40, 3, 65, 40, 45); glow.addColorStop(0, 'rgba(255,245,175,.95)'); glow.addColorStop(.3, 'rgba(255,130,20,.8)'); glow.addColorStop(1, 'rgba(255,70,0,0)'); ctx.fillStyle = glow; ctx.fillRect(0, 0, 120, 70);
+      ctx.strokeStyle = '#fff0a8'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(6, 48); ctx.quadraticCurveTo(50, 10, 108, 40); ctx.stroke();
+    });
+    this.bakeCanvasTexture('surge-flame', 100, 60, (ctx) => {
+      ctx.fillStyle = '#00d2ff'; ctx.beginPath(); ctx.moveTo(95, 5); ctx.lineTo(4, 30); ctx.lineTo(95, 55); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff3b0'; ctx.beginPath(); ctx.moveTo(88, 20); ctx.lineTo(22, 30); ctx.lineTo(88, 40); ctx.closePath(); ctx.fill();
+    });
+    this.bowSplash = this.add.image(LAYOUT.bargeWidth / 2 - 28, 18, 'bow-splash').setDisplaySize(105, 62).setBlendMode(Phaser.BlendModes.ADD);
+    this.surgeFlame = this.add.image(-LAYOUT.bargeWidth / 2 + 22, 23, 'surge-flame').setDisplaySize(90, 52).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+    this.bargeVisual.add([this.bargeHull, this.bowSplash, this.surgeFlame]);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
     this.hammer = this.add.container(BARGE_CENTER_X, LAYOUT.hammerY).setDepth(8);
     this.hammer.add(this.add.image(0, 0, 'hammer-press').setDisplaySize(680, 100));
-    this.gfx = this.add.graphics().setDepth(7);
+    this.bakeGateTexture();
+    this.gateVisual = this.add.image(-1000, 290, 'slag-gate').setDepth(5).setVisible(false);
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(6).setVisible(false));
     this.ghostSprite = this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(5).setAlpha(0.34).setVisible(false);
     if (!this.textures.exists('foundry-spark')) {
@@ -82,21 +109,28 @@ export class GameScene extends Phaser.Scene {
       spark.fillStyle(0xffffff, 1).fillCircle(4, 4, 4); spark.generateTexture('foundry-spark', 8, 8); spark.destroy();
     }
     this.sparkEmitter = this.add.particles(0, 0, 'foundry-spark', {
+      maxParticles: 40,
       lifespan: { min: VFX.sparkLifeMin, max: VFX.sparkLifeMax }, speed: { min: VFX.sparkSpeedMin, max: VFX.sparkSpeedMax },
       angle: { min: 205, max: 335 }, gravityY: VFX.sparkGravityY, scale: { start: VFX.sparkScaleStart, end: VFX.sparkScaleEnd },
       alpha: { start: 1, end: 0 }, tint: [...VFX.sparkTint], blendMode: 'ADD', emitting: false,
     }).setDepth(11);
     this.emberEmitter = this.add.particles(0, 0, 'foundry-spark', {
+      maxParticles: 40,
       x: { min: 280, max: 1000 }, y: { min: 560, max: 610 },
       lifespan: { min: 1800, max: 3200 }, speedY: { min: -100, max: -28 }, speedX: { min: -16, max: 16 },
       scale: { start: 0.55, end: 0 }, alpha: { start: 0.8, end: 0 }, tint: [0xffe066, 0xff5500, 0xffffff],
       blendMode: 'ADD', frequency: 55, quantity: 1,
     }).setDepth(2);
     this.steamEmitter = this.add.particles(0, 0, 'foundry-spark', {
+      maxParticles: 40,
       lifespan: { min: 500, max: 950 }, speed: { min: 50, max: 180 }, angle: { min: 205, max: 335 },
       gravityY: -90, scale: { start: 1.3, end: 0.1 }, alpha: { start: 0.75, end: 0 },
       tint: [0xffffff, 0xc8f9ff, 0xffe066], blendMode: 'ADD', emitting: false,
     }).setDepth(12);
+    this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
+    this.scale.off('resize', this.handleResize, this);
+    this.scale.on('resize', this.handleResize, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', this.handleResize, this));
     this.scene.launch('UiScene');
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
@@ -112,13 +146,14 @@ export class GameScene extends Phaser.Scene {
       audio.unlock();
       if (this.gameOver) return;
       if (pointer.button === 2) { this.smash(); return; }
-      if (pointer.y >= 70 && pointer.y < LAYOUT.lavaY) {
+      if (pointer.y >= 70 && pointer.y < this.viewportHeight - 90) {
         this.aimX = this.snapAim(pointer.x);
         this.craneX = this.aimX;
         this.beginRun();
-        this.dropBlock();
+        if (!pointer.wasTouch) this.dropBlock();
       }
     });
+    this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => { if (pointer.wasTouch && !this.gameOver && pointer.y < this.viewportHeight - 90) this.dropBlock(); });
     this.input.mouse?.disableContextMenu();
     this.renderWorld();
     this.emitHud();
@@ -233,6 +268,45 @@ export class GameScene extends Phaser.Scene {
     draw(context);
     this.textures.addCanvas(key, canvas);
   }
+  private bakeRiverTextures(): void {
+    this.bakeCanvasTexture('lava-river', 512, 180, (ctx) => {
+      const g = ctx.createLinearGradient(0, 0, 0, 180); g.addColorStop(0, '#ffe066'); g.addColorStop(0.12, '#ff5500'); g.addColorStop(0.46, '#b81d00'); g.addColorStop(1, '#12050b');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, 512, 180);
+      for (let x = 0; x < 512; x += 8) { const y = 7 + Math.sin(x * .05) * 5 + Math.sin(x * .12) * 3; ctx.fillStyle = x % 3 ? '#ff8a19' : '#fff0a8'; ctx.fillRect(x, y, 5, 2); }
+      for (let i = 0; i < 26; i++) { ctx.fillStyle = i % 2 ? '#ffb800' : '#ff5500'; ctx.globalAlpha = .32; ctx.beginPath(); ctx.ellipse((i * 79) % 512, 50 + (i * 31) % 120, 2 + i % 4, 1 + i % 3, 0, 0, Math.PI * 2); ctx.fill(); }
+    });
+    this.bakeCanvasTexture('cavern-parallax', 512, 520, (ctx) => {
+      ctx.fillStyle = '#090c15'; ctx.fillRect(0, 0, 512, 520);
+      for (let i = 0; i < 8; i++) { const x = i * 74 - 18; ctx.fillStyle = '#222536'; ctx.fillRect(x, 90 + (i % 3) * 30, 34, 360); ctx.fillStyle = '#ff5a13'; ctx.globalAlpha = .5; ctx.fillRect(x + 8, 140 + (i % 3) * 30, 5, 260); ctx.globalAlpha = 1; }
+      for (let i = 0; i < 11; i++) { const x = i * 53; ctx.fillStyle = '#171d2a'; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + 26, 0); ctx.lineTo(x + 13, 40 + (i * 29) % 90); ctx.closePath(); ctx.fill(); }
+      const glow = ctx.createRadialGradient(250, 420, 10, 250, 420, 250); glow.addColorStop(0, 'rgba(255,90,0,.2)'); glow.addColorStop(1, 'rgba(255,90,0,0)'); ctx.fillStyle = glow; ctx.fillRect(0, 0, 512, 520);
+    });
+  }
+  private bakeGateTexture(): void {
+    this.bakeCanvasTexture('slag-gate', 500, 150, (ctx) => {
+      ctx.shadowColor = '#ffb800'; ctx.shadowBlur = 20; ctx.fillStyle = '#30323b'; ctx.fillRect(0, 4, 500, 36); ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffb800'; ctx.fillRect(0, 38, 500, 5); ctx.fillStyle = '#ffd166';
+      for (let x = 5; x < 500; x += 28) { ctx.beginPath(); ctx.moveTo(x, 43); ctx.lineTo(x + 15, 43); ctx.lineTo(x + 7, 58); ctx.closePath(); ctx.fill(); }
+      ctx.fillStyle = '#171d27'; ctx.fillRect(0, 0, 20, 150); ctx.fillRect(480, 0, 20, 150);
+    });
+  }
+  private layout(width: number, height: number): void {
+    this.viewportWidth = Math.max(320, width); this.viewportHeight = Math.max(360, height);
+    const narrow = width < height * 0.78;
+    this.bargeX = narrow ? width * 0.5 : width * 0.36;
+    this.worldScale = narrow ? Math.min(1, width / 650) : Math.min(1, height / 720);
+    this.aimX = this.bargeX + cellCenterX(4); this.craneX = this.aimX;
+    const riverY = Math.min(height - 118, Math.max(height * 0.76, 300));
+    this.riverSurfaceY = riverY;
+    this.bargeVisual?.setPosition(this.bargeX, riverY - 88).setScale(this.worldScale);
+    this.lavaTile?.setPosition(0, riverY).setSize(width, Math.max(60, height - riverY));
+    this.cavernTile?.setSize(width, riverY);
+    this.hammer?.setPosition(this.bargeX, Math.max(64, height * 0.11)).setScale(Math.min(1, width / 900));
+    this.crane?.setY(Math.max(120, height * .2));
+    if (this.gateVisual?.active) this.gateVisual.setY(riverY - 240);
+    this.cameras.main.setViewport(0, 0, width, height);
+  }
+  private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
   private roundedPath(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number): void {
     ctx.beginPath(); ctx.moveTo(x + radius, y); ctx.lineTo(x + width - radius, y); ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
     ctx.lineTo(x + width, y + height - radius); ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
@@ -276,8 +350,8 @@ export class GameScene extends Phaser.Scene {
     if (event.code === 'Space' || event.code === 'ArrowUp' || event.code === 'KeyW') this.smash();
   }
   private snapAim(x: number): number {
-    const col = Phaser.Math.Clamp(Math.round((x - BARGE_CENTER_X) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
-    return BARGE_CENTER_X + cellCenterX(col);
+    const col = Phaser.Math.Clamp(Math.round((x - this.bargeX) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
+    return this.bargeX + cellCenterX(col);
   }
   private chooseColor(): string {
     const unlocked = COLORS.filter((_, index) => this.totalWelds >= COLORS_UNLOCK_AT[index]);
@@ -294,7 +368,7 @@ export class GameScene extends Phaser.Scene {
     this.blocks.push({ col, row, color, colorIndex: COLORS.indexOf(color as typeof COLORS[number]), mass: PHYSICS.standardMass });
     this.hasValidWeld = findWeldClusters(this.blocks).length > 0;
     const landed = this.worldBlockPosition({ col, row });
-    const falling = this.add.image(this.craneX, LAYOUT.craneY + 51, `block-${color}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(10);
+    const falling = this.add.image(this.craneX, LAYOUT.craneY + 51, `block-${color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10);
     this.dropInProgress = true;
     this.currentColor = this.chooseColor(); this.drawCrane(); this.renderWorld(); this.emitHud();
     this.tweens.add({ targets: falling, x: landed.x, y: landed.y, duration: 250, ease: 'Quad.In', onComplete: () => {
@@ -304,14 +378,14 @@ export class GameScene extends Phaser.Scene {
   private smash(): void {
     if (this.gameOver || this.dropInProgress || !this.started || this.smashClock < HAMMER_COOLDOWN * this.cooldownScale) return;
     this.smashClock = 0;
-    this.cameras.main.shake(SHAKE_MS, 7 / GAME_WIDTH);
+    this.cameras.main.shake(SHAKE_MS, 7 / this.viewportWidth);
     const targetRow = Math.max(0, ...this.blocks.filter((b) => b.col === this.targetColumn()).map((b) => b.row + 1));
     const impactY = LAYOUT.bargeY - LAYOUT.bargeHeight / 2 - targetRow * BLOCK_ROW_STEP - 20;
     this.tweens.killTweensOf(this.hammer);
     this.tweens.add({ targets: this.hammer, y: impactY, duration: 110, ease: 'Quad.In', onComplete: () => {
       this.tweens.add({ targets: this.hammer, y: LAYOUT.hammerY, duration: 260, ease: 'Cubic.Out' });
     } });
-    this.sparkEmitter.explode(Math.max(25, VFX.sparkCount), BARGE_CENTER_X + cellCenterX(this.targetColumn()), LAYOUT.bargeY - LAYOUT.bargeHeight / 2);
+    this.sparkEmitter.explode(Math.max(25, VFX.sparkCount), this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale);
     audio.smash();
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
@@ -321,10 +395,14 @@ export class GameScene extends Phaser.Scene {
       }
       const scoreGain = 100 * result.blocksWelded * this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
       this.score += scoreGain;
+      this.surgeUntil = this.elapsed + SURGE_SECONDS;
+      this.distanceMeters += SURGE_DISTANCE;
+      this.blocks.forEach((block) => { block.row = Math.max(0, Math.floor(block.row * 0.78)); });
+      this.settleAndRecount();
       this.scene.get('UiScene')?.events.emit('scorePopup', scoreGain, this.combo);
       this.combo = Math.min(10, this.combo + 1); this.barge.angularVelocity -= PHYSICS.smashImpulse * this.barge.angle;
       audio.weld(this.combo); this.events.emit('weld', result.blocksWelded);
-      this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), BARGE_CENTER_X, LAYOUT.bargeY - LAYOUT.bargeHeight / 2 - BLOCK_ROW_STEP);
+      this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), this.bargeX, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale - BLOCK_ROW_STEP * this.worldScale);
     } else {
       this.combo = 1; this.barge.angularVelocity -= PHYSICS.missImpulse * this.barge.angle;
     }
@@ -332,16 +410,17 @@ export class GameScene extends Phaser.Scene {
     this.emitHud();
   }
   private activateOverdrive(): void {
-    this.overdriveUntil = this.elapsed + 10;
-    this.steamEmitter.explode(34, BARGE_CENTER_X, LAYOUT.bargeY - 8);
+    this.overdriveUntil = this.elapsed + OVERDRIVE_SECONDS;
+    this.blocks.forEach((block) => { block.row = Math.max(0, block.row - 1); }); this.settleAndRecount();
+    this.steamEmitter.explode(34, this.bargeX, this.bargeVisual.y - 8);
     audio.overdrive();
     this.scene.get('UiScene')?.events.emit('overdrive');
   }
 
   private async revive(): Promise<void> {
-    if (!this.gameOver || this.revived) return;
+    if ((!this.gameOver && !this.rescuePrompt) || this.revived) return;
     const granted = await requestRewardedAd('revive'); if (!granted) return;
-    this.revived = true; this.gameOver = false; this.barge.angle = 0; this.barge.angularVelocity = 0;
+    this.revived = true; this.gameOver = false; this.rescuePrompt = false; this.invulnerableUntil = this.elapsed + 2.5; this.barge.angle = 0; this.barge.angularVelocity = 0;
     this.tweens.killTweensOf(this.bargeVisual); this.bargeVisual.setY(LAYOUT.bargeY).setAlpha(1);
     this.blocks = this.blocks.filter((block) => block.row < Math.max(0, GRID_ROWS - 2));
     this.hasValidWeld = findWeldClusters(this.blocks).length > 0;
@@ -351,39 +430,81 @@ export class GameScene extends Phaser.Scene {
     if (!this.gameOver || this.doubledScore) return;
     if (await requestRewardedAd('doubleScore')) {
       this.doubledScore = true;
-      this.score *= 2; this.best = Math.max(this.best, this.score);
+      this.score *= 2; this.distanceMeters *= 2; this.best = Math.max(this.best, this.score);
       try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* keep score for this run */ }
-      this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore);
+      this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters);
     }
   }
   private retry(): void {
+    this.retries += 1;
     this.tweens.killAll(); this.time.removeAllEvents(); this.sparkEmitter?.stop(); this.sparkEmitter?.killAll(); this.emberEmitter?.stop(); this.emberEmitter?.killAll(); this.steamEmitter?.stop(); this.steamEmitter?.killAll();
-    gameplayStop(); this.scene.stop('UiScene'); this.scene.restart();
+    gameplayStop(); this.scene.stop('UiScene');
+    if (this.retries % 3 === 0) void commercialBreak().finally(() => this.scene.restart()); else this.scene.restart();
   }
   private finishRun(): void {
     if (this.gameOver) return;
     this.gameOver = true; gameplayStop(); audio.fail(); this.best = Math.max(this.best, this.score);
     try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* best score remains available for this run */ }
     this.tweens.add({ targets: this.bargeVisual, y: LAYOUT.bargeY + 40, alpha: 0.55, duration: 350, ease: 'Cubic.In' });
-    this.time.delayedCall(350, () => this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore));
+    this.time.delayedCall(350, () => this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters));
+  }
+  private settleAndRecount(): void {
+    settleBlocks(this.blocks);
+  }
+  private advanceGate(delta: number): void {
+    if (this.distanceMeters >= this.nextGateAt && this.gateX < -500) {
+      this.gateClearance = Phaser.Math.Between(4, 6); this.gateX = this.viewportWidth + 150; this.nextGateAt += SLAG_GATE_INTERVAL;
+      this.gateVisual.setVisible(true);
+    }
+    if (this.gateX > -500) {
+      this.gateX -= this.cruiseSpeed * delta * 2.1; this.gateVisual.setX(this.gateX);
+      const remaining = Math.max(0, (this.gateX - this.bargeX) / (this.cruiseSpeed * 2.1) * this.cruiseSpeed * .12);
+      this.scene.get('UiScene')?.events.emit('gate', this.gateClearance, remaining);
+      if (this.gateX <= this.bargeX && this.gateX > this.bargeX - 40) {
+        const height = Math.max(0, ...this.blocks.map((block) => block.row + 1));
+        if (height > this.gateClearance && this.elapsed > this.invulnerableUntil) {
+          const cut = height - this.gateClearance; this.blocks = this.blocks.filter((block) => block.row < this.gateClearance); this.settleAndRecount();
+          this.barge.angularVelocity += Phaser.Math.DegToRad(14) * (this.barge.angle >= 0 ? 1 : -1);
+          this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 80);
+          this.scene.get('UiScene')?.events.emit('gateHit', cut);
+        }
+        this.gateX = -1000; this.gateVisual.setVisible(false);
+      }
+    }
   }
   private emitHud(): void {
     this.hasValidWeld = findWeldClusters(this.blocks).length > 0;
-    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld });
+    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, distance: this.distanceMeters, speed: this.cruiseSpeed, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld });
     this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld);
   }
 
   public update(_time: number, deltaMs: number): void {
     this.visualTime += Math.min(deltaMs / 1000, 0.05);
     if (!this.started || this.gameOver) { this.renderWorld(); return; }
+    if (this.rescuePrompt) { this.renderWorld(); return; }
     const delta = Math.min(deltaMs / 1000, 0.05); this.elapsed += delta; this.smashClock += delta;
+    const overdrive = this.elapsed < this.overdriveUntil, surge = this.elapsed < this.surgeUntil;
+    const cruise = { distanceMeters: this.distanceMeters, speed: this.cruiseSpeed };
+    stepCruise(cruise, delta, overdrive, surge);
+    this.distanceMeters = cruise.distanceMeters; this.cruiseSpeed = cruise.speed;
+    this.trailClock += delta;
+    if (this.trailClock >= .18) {
+      this.trailClock = 0;
+      this.steamEmitter.explode(2, this.bargeX - this.worldScale * LAYOUT.bargeWidth * .42, this.bargeVisual.y + 4);
+      this.sparkEmitter.explode(2, this.bargeX + this.worldScale * LAYOUT.bargeWidth * .43, this.bargeVisual.y - 12);
+    }
+    this.advanceGate(delta);
     const tipped = stepBarge(this.barge, this.blocks, delta, this.buoyancy, this.elapsed);
-    const overdrive = this.elapsed < this.overdriveUntil;
     if (overdrive) {
       this.barge.angularVelocity *= Math.exp(-delta * 5.5);
       this.barge.angle *= Math.exp(-delta * 2.8);
     }
-    if ((tipped && !overdrive) || Math.abs(this.barge.angle) >= TIP_ANGLE || this.blocks.some((block) => block.row >= GRID_ROWS)) this.finishRun();
+    if ((tipped && !overdrive) || Math.abs(this.barge.angle) >= TIP_ANGLE || this.blocks.some((block) => block.row >= GRID_ROWS)) {
+      if (!this.revived && !this.rescuePrompt && Math.abs(this.barge.angle) >= TIP_ANGLE) {
+        this.rescuePrompt = true; this.scene.get('UiScene')?.events.emit('rescuePrompt');
+        this.time.delayedCall(3500, () => { if (this.rescuePrompt) { this.rescuePrompt = false; this.finishRun(); } });
+      } else if (!this.rescuePrompt && this.elapsed >= this.invulnerableUntil) this.finishRun();
+    }
     this.magmaBurstClock += delta;
     if (Math.abs(this.barge.angle) > Phaser.Math.DegToRad(22) && this.magmaBurstClock > 0.28) {
       this.magmaBurstClock = 0;
@@ -398,26 +519,12 @@ export class GameScene extends Phaser.Scene {
   }
 
   private renderWorld(): void {
-    this.drawMagma();
+    this.lavaTile.tilePositionX += this.cruiseSpeed * .013; this.cavernTile.tilePositionX += this.cruiseSpeed * .003;
     const angleDeg = Phaser.Math.RadToDeg(this.barge.angle);
-    this.bargeVisual.setRotation(this.barge.angle); this.bargeEffects.clear();
-    const tiltPower = Phaser.Math.Clamp(Math.abs(this.barge.angle) / TIP_ANGLE, 0, 1);
-    const overdrive = this.elapsed < this.overdriveUntil;
-    if (overdrive) {
-      for (const side of [-1, 1]) {
-        const tx = side * (LAYOUT.bargeWidth / 2 - 16), length = 38 + Math.sin(this.visualTime * 18 + side) * 7;
-        this.bargeEffects.fillStyle(0x00d2ff, 0.92).fillTriangle(tx - side * 8, 0, tx + side * 9, 0, tx, length);
-        this.bargeEffects.fillStyle(0xffe066, 0.96).fillTriangle(tx - side * 4, 0, tx + side * 4, 0, tx, length * 0.7);
-      }
-    } else if (tiltPower > 0.015) {
-      const side = this.barge.angle > 0 ? -1 : 1, tx = side * (LAYOUT.bargeWidth / 2 - 16), length = 18 + tiltPower * 46;
-      this.bargeEffects.fillStyle(0xff5500, 0.5 + tiltPower * 0.42).fillTriangle(tx - side * 8, 0, tx + side * 9, 0, tx, length);
-      this.bargeEffects.fillStyle(0xffe066, 0.68 + tiltPower * 0.3).fillTriangle(tx - side * 4, 0, tx + side * 4, 0, tx, length * 0.72);
-    }
-    const keelColor = Math.abs(angleDeg) < 12 ? 0x00d2ff : Math.abs(angleDeg) < 23 ? 0xffe066 : 0xff3b6b;
-    const pulse = Math.abs(angleDeg) >= 23 ? 0.65 + Math.sin(this.elapsed * 12) * 0.25 : 0.9;
-    this.bargeEffects.fillStyle(overdrive ? 0x00d2ff : keelColor, overdrive ? 0.95 : pulse).fillRoundedRect(-LAYOUT.bargeWidth / 2 + 24, 26, LAYOUT.bargeWidth - 48, 5, 2);
-    if (overdrive) this.bargeEffects.fillStyle(0xffe066, 0.9).fillRoundedRect(-LAYOUT.bargeWidth / 2 + 70, 33, LAYOUT.bargeWidth - 140, 3, 1);
+    this.bargeVisual.setPosition(this.bargeX, this.riverSurfaceY - 88 + Math.sin(this.visualTime * 2.1) * 5 - this.blocks.length * 0.45).setRotation(this.barge.angle);
+    this.bowSplash.setAlpha(.58 + Math.sin(this.visualTime * 8) * .25);
+    const surgeActive = this.elapsed < this.surgeUntil;
+    this.surgeFlame.setVisible(surgeActive).setAlpha(.75 + Math.sin(this.visualTime * 20) * .22);
     this.bargeVisual.setDepth(3);
     const targetCol = this.targetColumn();
     const ghostRow = this.blocks.filter((block) => block.col === targetCol).length;
@@ -425,7 +532,6 @@ export class GameScene extends Phaser.Scene {
     const ghostPosition = this.worldPosition(ghostLocalX, ghostLocalY);
     this.craneX = ghostPosition.x;
     this.crane.setX(this.craneX);
-    this.gfx.clear();
     this.blockSprites.forEach((sprite, index) => sprite.setVisible(index < this.blocks.length - (this.dropInProgress ? 1 : 0)));
     this.blocks.forEach((block, index) => {
       if (this.dropInProgress && index === this.blocks.length - 1) return;
@@ -433,107 +539,18 @@ export class GameScene extends Phaser.Scene {
       const localY = -LAYOUT.bargeHeight / 2 - BLOCK_HEIGHT / 2 - block.row * BLOCK_ROW_STEP;
       const position = this.worldPosition(localX, localY);
       const { x, y } = position;
-      const image = this.blockSprites[index]; image.setTexture(`block-${block.color}`).setPosition(x, y).setRotation(this.barge.angle).setVisible(true);
+      const image = this.blockSprites[index]; image.setTexture(`block-${block.color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(x, y).setRotation(this.barge.angle).setVisible(true);
     });
-    this.ghostSprite.setTexture(`block-${this.currentColor}`).setPosition(ghostPosition.x, ghostPosition.y).setRotation(this.barge.angle).setVisible(true);
-    this.drawGhostOutline(ghostPosition.x, ghostPosition.y);
-    this.drawLaser();
-    this.drawWeldSeams();
+    this.ghostSprite.setTexture(`block-${this.currentColor}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(ghostPosition.x, ghostPosition.y).setRotation(this.barge.angle).setVisible(true);
+    this.lavaTile.setDepth(2);
   }
   private worldPosition(localX: number, localY: number): { x: number; y: number } {
     const cos = Math.cos(this.barge.angle), sin = Math.sin(this.barge.angle);
     const pivotY = this.bargeVisual?.y ?? BARGE_CENTER_Y;
-    return { x: BARGE_CENTER_X + localX * cos - localY * sin, y: pivotY + localX * sin + localY * cos };
+    return { x: this.bargeX + (localX * cos - localY * sin) * this.worldScale, y: pivotY + (localX * sin + localY * cos) * this.worldScale };
   }
   private worldBlockPosition(cell: Pick<Block, 'col' | 'row'>): { x: number; y: number } {
     return this.worldPosition(cellCenterX(cell.col), -LAYOUT.bargeHeight / 2 - BLOCK_HEIGHT / 2 - cell.row * BLOCK_ROW_STEP);
   }
-  private drawGhostOutline(x: number, y: number): void {
-    const corners = [
-      [-BLOCK_WIDTH / 2, -BLOCK_HEIGHT / 2], [BLOCK_WIDTH / 2, -BLOCK_HEIGHT / 2],
-      [BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2], [-BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2],
-    ].map(([lx, ly]) => ({
-      x: x + lx * Math.cos(this.barge.angle) - ly * Math.sin(this.barge.angle),
-      y: y + lx * Math.sin(this.barge.angle) + ly * Math.cos(this.barge.angle),
-    }));
-    this.gfx.lineStyle(2, 0xffe066, 0.95);
-    for (let edge = 0; edge < corners.length; edge += 1) {
-      const a = corners[edge], b = corners[(edge + 1) % corners.length], length = Phaser.Math.Distance.Between(a.x, a.y, b.x, b.y);
-      for (let distance = 0; distance < length; distance += 12) {
-        const end = Math.min(distance + 6, length);
-        this.gfx.lineBetween(Phaser.Math.Linear(a.x, b.x, distance / length), Phaser.Math.Linear(a.y, b.y, distance / length), Phaser.Math.Linear(a.x, b.x, end / length), Phaser.Math.Linear(a.y, b.y, end / length));
-      }
-    }
-  }
-  private drawLaser(): void {
-    const targetCol = this.targetColumn(), row = this.blocks.filter((block) => block.col === targetCol).length;
-    const target = this.worldPosition(cellCenterX(targetCol), -LAYOUT.bargeHeight / 2 - BLOCK_HEIGHT / 2 - row * BLOCK_ROW_STEP);
-    const x = this.crane.x, top = LAYOUT.craneY + 29, bottom = target.y - BLOCK_HEIGHT / 2;
-    this.gridGraphics.clear(); this.gridGraphics.lineStyle(7, 0xff5500, 0.14).lineBetween(x, top, x, bottom);
-    this.gridGraphics.lineStyle(2, 0xffe066, 0.76);
-    for (let y = top; y < bottom; y += 15) this.gridGraphics.lineBetween(x, y, x, Math.min(y + 7, bottom));
-  }
-  private targetColumn(): number { return Phaser.Math.Clamp(Math.round((this.aimX - BARGE_CENTER_X) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1); }
-  private drawWeldSeams(): void {
-    const clusters = findWeldClusters(this.blocks);
-    const pulse = 0.6 + Math.sin(this.elapsed * 9) * 0.28;
-    this.gridGraphics.lineStyle(4, 0xffe066, pulse);
-    for (const cluster of clusters) for (const block of cluster) for (const [dc, dr] of [[1, 0], [0, 1]]) {
-      const next = blocksAt(this.blocks, block.col + dc, block.row + dr);
-      if (next?.colorIndex === block.colorIndex) {
-        const p1 = this.worldBlockPosition(block), p2 = this.worldBlockPosition(next);
-        const dc = next.col - block.col, dr = next.row - block.row;
-        const edgeX = dc * BLOCK_WIDTH / 2, edgeY = -dr * BLOCK_HEIGHT / 2;
-        const rotate = (x: number, y: number) => ({ x: x * Math.cos(this.barge.angle) - y * Math.sin(this.barge.angle), y: x * Math.sin(this.barge.angle) + y * Math.cos(this.barge.angle) });
-        const offset = rotate(edgeX, edgeY);
-        const start = { x: p1.x + offset.x, y: p1.y + offset.y }, end = { x: p2.x - offset.x, y: p2.y - offset.y };
-        const midX = (start.x + end.x) / 2, midY = (start.y + end.y) / 2;
-        const arc = Math.sin(this.visualTime * 16 + block.col * 3 + block.row) * 3;
-        this.gridGraphics.lineStyle(5, 0xffa500, pulse).lineBetween(start.x, start.y, midX + arc, midY - arc).lineBetween(midX + arc, midY - arc, end.x, end.y);
-        this.gridGraphics.lineStyle(2, 0xfff3b0, 0.82 + pulse * 0.18).lineBetween(start.x, start.y, midX + arc, midY - arc).lineBetween(midX + arc, midY - arc, end.x, end.y);
-        this.gridGraphics.fillStyle(0xffffee, pulse).fillCircle(midX, midY, 2 + pulse * 2);
-      }
-    }
-  }
-  private drawMagma(): void {
-    this.magma.clear();
-    this.magmaGlow.clear();
-    this.magmaGlow.fillStyle(0xff5500, 0.12).fillCircle(BARGE_CENTER_X, 614, 240);
-    this.magmaGlow.fillStyle(0xffe066, 0.09).fillCircle(BARGE_CENTER_X, 608, 140);
-    for (const x of [286, 994]) this.magmaGlow.fillStyle(0xff5500, 0.11).fillCircle(x, 596, 40);
-    this.magma.fillStyle(0x12050b, 1).fillRect(0, LAYOUT.lavaY, GAME_WIDTH, GAME_HEIGHT - LAYOUT.lavaY);
-    const drawLayer = (color: number, alpha: number, base: number, a: number, b: number, speed: number): void => {
-      this.magma.fillStyle(color, alpha).beginPath().moveTo(0, base);
-      for (let x = 0; x <= GAME_WIDTH; x += 10) this.magma.lineTo(x, base + Math.sin(x * a + this.visualTime * speed) * LAYOUT.lavaAmplitude + Math.sin(x * b - this.visualTime * speed * 0.7) * 4);
-      this.magma.lineTo(GAME_WIDTH, GAME_HEIGHT).lineTo(0, GAME_HEIGHT).closePath().fillPath();
-    };
-    drawLayer(0xb81d00, 1, LAYOUT.lavaY + 16, 0.012, 0.031, 0.9);
-    drawLayer(0xff5500, 0.98, LAYOUT.lavaY + 8, 0.018, 0.039, 1.5);
-    drawLayer(0xffe066, 0.96, LAYOUT.lavaY + 2, 0.024, 0.051, 2.1);
-    this.magma.lineStyle(3, 0xfff6c7, 0.84).beginPath();
-    for (let x = 0; x <= GAME_WIDTH; x += 10) this.magma.lineTo(x, LAYOUT.lavaY + 2 + Math.sin(x * 0.024 + this.visualTime * 2.1) * LAYOUT.lavaAmplitude + Math.sin(x * 0.051 - this.visualTime * 1.47) * 4);
-    this.magma.strokePath();
-    for (const x0 of [286, 994]) {
-      this.magma.lineStyle(14, 0xff5500, 0.82).beginPath().moveTo(x0, 542);
-      for (let y = 542; y < LAYOUT.lavaY + 2; y += 8) this.magma.lineTo(x0 + Math.sin(y * 0.08 + this.visualTime * 3) * 2, y);
-      this.magma.strokePath();
-      this.magma.lineStyle(5, 0xffe066, 0.95).beginPath().moveTo(x0, 542);
-      for (let y = 542; y < LAYOUT.lavaY + 2; y += 8) this.magma.lineTo(x0 + Math.sin(y * 0.08 + this.visualTime * 3) * 2, y);
-      this.magma.strokePath();
-    }
-    this.magma.lineStyle(2, 0x9cc8d8, 0.12).beginPath();
-    for (let x = 300; x < 980; x += 18) this.magma.lineTo(x, 563 + Math.sin(x * 0.07 + this.visualTime * 5) * 3);
-    this.magma.strokePath();
-    for (let i = 0; i < 16; i += 1) {
-      const phase = (this.visualTime * (0.22 + i * 0.004) + i / 16) % 1;
-      const x = 280 + (i * 97 + Math.sin(this.visualTime + i) * 28 + GAME_WIDTH) % 720;
-      const y = LAYOUT.lavaY + 14 + (1 - phase) * (74 + (i % 4) * 18);
-      const pulse = Math.sin(this.visualTime * 5 + i) * 0.5 + 0.5;
-      this.magma.fillStyle(i % 2 ? 0xffe066 : 0xff5500, 0.42 + pulse * 0.55).fillCircle(x, y, 1.5 + pulse * 2.5);
-    }
-    for (let i = 0; i < 8; i += 1) {
-      const x = 280 + (i * 97 + this.visualTime * 37) % 720, pulse = Math.max(0, Math.sin(this.visualTime * 2.4 + i * 2));
-      this.magma.fillStyle(0xfff3b0, 0.28 + pulse * 0.58).fillCircle(x, LAYOUT.lavaY + 20 + pulse * 7, 3 + pulse * 4);
-    }
-  }
+  private targetColumn(): number { return Phaser.Math.Clamp(Math.round((this.aimX - this.bargeX) / CELL_SIZE + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1); }
 }
