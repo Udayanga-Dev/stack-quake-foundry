@@ -1,12 +1,12 @@
 import Phaser from 'phaser';
-import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LAYOUT, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LAYOUT, MAX_STACK_ROWS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { audio } from './audio';
 import { applyLandingImpulse, cellCenterX, findWeldClusters, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepCruise, stepDebris, type Block, type BargeState, type DynamicDebris, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
 interface RippleVisual { sprite: Phaser.GameObjects.Image; age: number; }
-export type FailureReason = 'capsized' | 'overload' | 'gate' | 'stack';
+export type FailureReason = 'capsized' | 'overload' | 'stack';
 
 export class GameScene extends Phaser.Scene {
   private blocks: Block[] = [];
@@ -89,10 +89,17 @@ export class GameScene extends Phaser.Scene {
   private heldBlockSprite!: Phaser.GameObjects.Image;
   private heatGlow!: Phaser.GameObjects.Image;
   private loadBeacon!: Phaser.GameObjects.Image;
+  private aimGraphics!: Phaser.GameObjects.Graphics;
+  private plasmaGraphics!: Phaser.GameObjects.Graphics;
+  private atmosphere!: Phaser.GameObjects.Image;
   private autoDropDuration = AUTO_DROP_START_SECONDS;
   private autoDropRemaining = AUTO_DROP_START_SECONDS;
   private loadVentClock = 0;
   private currentFailure: FailureReason = 'stack';
+  private adBusy = false;
+  private hitStopTimer?: ReturnType<typeof setTimeout>;
+  private thermalOrbs: Array<{ sprite: Phaser.GameObjects.Image; x: number; y: number }> = [];
+  private nextThermalAt = 180;
 
   public constructor() { super('GameScene'); }
 
@@ -103,6 +110,9 @@ export class GameScene extends Phaser.Scene {
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
+    this.adBusy = false;
+    if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
+    this.hitStopTimer = undefined; this.time.timeScale = 1;
     this.blocks = []; this.barge = { angle: 0, angularVelocity: 0, y: 0, vy: 0 };
     this.debrisBodies = []; this.speedDipUntil = 0; this.sinking = false;
     this.started = false; this.gameOver = false;
@@ -120,7 +130,13 @@ export class GameScene extends Phaser.Scene {
     this.createCraftTextures();
     this.bakeRiverTextures();
     this.bakeCanyonTextures();
+    this.bakeCanvasTexture('magma-orb', 64, 64, (ctx) => {
+      const glow = ctx.createRadialGradient(32, 32, 3, 32, 32, 31); glow.addColorStop(0, '#fffde0'); glow.addColorStop(.24, '#ffe066'); glow.addColorStop(.5, '#ff7a00'); glow.addColorStop(1, 'rgba(255,85,0,0)');
+      ctx.fillStyle = glow; ctx.fillRect(0, 0, 64, 64); ctx.strokeStyle = '#fff2a6'; ctx.lineWidth = 3; ctx.beginPath(); ctx.ellipse(32, 32, 25, 12, -.55, 0, Math.PI * 2); ctx.stroke();
+    });
+    this.thermalOrbs = []; this.nextThermalAt = 180;
     this.drawFoundry();
+    this.atmosphere = this.add.image(0, 0, 'volcanic-atmosphere').setOrigin(0).setDisplaySize(GAME_WIDTH, GAME_HEIGHT).setDepth(-1);
     this.farCanyonTile = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'canyon-far').setOrigin(0).setDepth(0);
     this.midCanyonTile = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'canyon-mid').setOrigin(0).setDepth(1);
     this.nearCanyonTile = this.add.tileSprite(0, 0, GAME_WIDTH, GAME_HEIGHT, 'canyon-near').setOrigin(0).setDepth(2);
@@ -145,6 +161,8 @@ export class GameScene extends Phaser.Scene {
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
     this.laserTile = this.add.tileSprite(this.craneX, LAYOUT.craneY + 136, 4, 0, 'laser-dots').setOrigin(.5, 0).setDepth(7).setBlendMode(Phaser.BlendModes.ADD);
+    this.aimGraphics = this.add.graphics().setDepth(8).setBlendMode(Phaser.BlendModes.ADD);
+    this.plasmaGraphics = this.add.graphics().setDepth(8).setBlendMode(Phaser.BlendModes.ADD);
     this.hammer = this.add.container(BARGE_CENTER_X, LAYOUT.hammerY).setDepth(8);
     this.hammer.add(this.add.image(0, 0, 'hammer-press').setDisplaySize(500, 74));
     this.bakeGateTexture();
@@ -187,6 +205,7 @@ export class GameScene extends Phaser.Scene {
     this.scale.off('resize', this.handleResize, this);
     this.scale.on('resize', this.handleResize, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', this.handleResize, this));
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
     this.scene.launch('UiScene');
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
@@ -217,6 +236,18 @@ export class GameScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.renderWorld();
     this.emitHud();
+  }
+
+  private shutdown(): void {
+    for (const event of ['smash', 'retry', 'revive', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume']) this.events.off(event);
+    this.input.removeAllListeners();
+    this.input.keyboard?.off('keydown', this.onKeyDown, this);
+    this.input.keyboard?.off('keyup', this.onKeyUp, this);
+    this.scale.off('resize', this.handleResize, this);
+    if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
+    this.hitStopTimer = undefined;
+    this.time.timeScale = 1;
+    this.adBusy = false;
   }
 
   private drawFoundry(): void {
@@ -337,6 +368,14 @@ export class GameScene extends Phaser.Scene {
     });
   }
   private bakeCanyonTextures(): void {
+    this.bakeCanvasTexture('volcanic-atmosphere', 512, 720, (ctx) => {
+      const gradient = ctx.createLinearGradient(0, 0, 0, 720);
+      gradient.addColorStop(0, '#1A0E0A'); gradient.addColorStop(.42, '#17111a'); gradient.addColorStop(1, '#0D111C');
+      ctx.fillStyle = gradient; ctx.fillRect(0, 0, 512, 720);
+      const glow = ctx.createRadialGradient(256, 390, 20, 256, 390, 350);
+      glow.addColorStop(0, 'rgba(255,85,0,.22)'); glow.addColorStop(1, 'rgba(255,85,0,0)');
+      ctx.fillStyle = glow; ctx.fillRect(0, 0, 512, 720);
+    });
     this.bakeCanvasTexture('canyon-far', 512, 720, (ctx) => {
       const mist = ctx.createLinearGradient(0, 150, 0, 720); mist.addColorStop(0, 'rgba(21,27,40,.35)'); mist.addColorStop(1, 'rgba(21,27,40,.92)'); ctx.fillStyle = mist; ctx.fillRect(0, 0, 512, 720);
       for (let i = -1; i < 5; i++) {
@@ -360,8 +399,8 @@ export class GameScene extends Phaser.Scene {
       const steel = ctx.createLinearGradient(0, 0, 0, 20); steel.addColorStop(0, '#d8e4ef'); steel.addColorStop(.2, '#52657b'); steel.addColorStop(.55, '#172333'); steel.addColorStop(1, '#8998a8'); ctx.fillStyle = steel; ctx.fillRect(0, 2, 128, 16); ctx.fillStyle = '#ffb800'; ctx.fillRect(0, 18, 128, 2); ctx.fillStyle = '#e8f1fb'; ctx.fillRect(0, 2, 128, 2); for (let x = 8; x < 128; x += 32) { ctx.fillStyle = '#243348'; ctx.fillRect(x, 5, 5, 8); }
     });
     this.bakeCanvasTexture('heat-glow', 96, 20, (ctx) => { const g = ctx.createRadialGradient(48, 10, 2, 48, 10, 48); g.addColorStop(0, 'rgba(255,245,205,.95)'); g.addColorStop(.35, 'rgba(255,110,28,.78)'); g.addColorStop(1, 'rgba(255,55,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 96, 20); });
-    this.bakeCanvasTexture('lava-waterfall', 48, 128, (ctx) => { const g = ctx.createLinearGradient(0, 0, 48, 0); g.addColorStop(0, 'rgba(255,76,0,0)'); g.addColorStop(.28, 'rgba(255,104,15,.64)'); g.addColorStop(.5, 'rgba(255,233,112,.96)'); g.addColorStop(.72, 'rgba(255,104,15,.64)'); g.addColorStop(1, 'rgba(255,76,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 48, 128); for (let y = 0; y < 128; y += 16) { ctx.fillStyle = 'rgba(255,250,187,.85)'; ctx.fillRect(19 + (y % 32 ? 3 : 0), y, 10, 5); } });
-    this.bakeCanvasTexture('waterfall-bloom', 128, 64, (ctx) => { const g = ctx.createRadialGradient(64, 32, 2, 64, 32, 62); g.addColorStop(0, 'rgba(255,245,165,.9)'); g.addColorStop(.25, 'rgba(255,116,12,.7)'); g.addColorStop(1, 'rgba(255,55,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 64); });
+    this.bakeCanvasTexture('lava-waterfall', 48, 128, (ctx) => { const g = ctx.createLinearGradient(0, 0, 48, 0); g.addColorStop(0, 'rgba(255,76,0,0)'); g.addColorStop(.18, 'rgba(255,85,0,.5)'); g.addColorStop(.38, '#FF5500'); g.addColorStop(.5, '#FFE066'); g.addColorStop(.62, '#FF5500'); g.addColorStop(.82, 'rgba(255,85,0,.5)'); g.addColorStop(1, 'rgba(255,76,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 48, 128); for (let y = 0; y < 128; y += 9) { const x = 16 + Math.sin(y * .23) * 5; ctx.fillStyle = 'rgba(255,250,187,.9)'; ctx.fillRect(x, y, 4 + y % 7, 5); } });
+    this.bakeCanvasTexture('waterfall-bloom', 128, 64, (ctx) => { const g = ctx.createRadialGradient(64, 32, 2, 64, 32, 62); g.addColorStop(0, 'rgba(255,255,220,.98)'); g.addColorStop(.18, 'rgba(255,224,102,.94)'); g.addColorStop(.4, 'rgba(255,85,0,.78)'); g.addColorStop(1, 'rgba(255,55,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 64); for (let i = 0; i < 10; i += 1) { const x = 64 + Math.sin(i * 3.7) * (8 + i * 3), y = 32 + Math.cos(i * 2.2) * (5 + i); ctx.fillStyle = `rgba(255,255,220,${.45 - i * .035})`; ctx.beginPath(); ctx.arc(x, y, 3 + (i % 3), 0, Math.PI * 2); ctx.fill(); } });
     this.bakeCanvasTexture('ghost-block', BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => { ctx.fillStyle = 'rgba(225,250,255,.12)'; this.roundedPath(ctx, 3, 3, BLOCK_WIDTH - 6, BLOCK_HEIGHT - 6, 7); ctx.fill(); ctx.setLineDash([7, 4]); ctx.strokeStyle = '#f5fbff'; ctx.lineWidth = 3; this.roundedPath(ctx, 3, 3, BLOCK_WIDTH - 6, BLOCK_HEIGHT - 6, 7); ctx.stroke(); ctx.setLineDash([]); });
     this.bakeCanvasTexture('laser-dots', 8, 16, (ctx) => { ctx.fillStyle = 'rgba(219,250,255,.9)'; ctx.fillRect(3, 0, 2, 8); });
     this.bakeCanvasTexture('weld-seam', 64, 10, (ctx) => { const g = ctx.createLinearGradient(0, 0, 0, 10); g.addColorStop(0, 'rgba(255,224,102,0)'); g.addColorStop(.5, '#fff7cc'); g.addColorStop(1, 'rgba(255,224,102,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 64, 10); });
@@ -496,11 +535,12 @@ export class GameScene extends Phaser.Scene {
     if (!this.started) { this.started = true; gameplayStart(); }
     const col = this.targetColumn();
     const row = this.blocks.filter((block) => block.col === col).length;
-    if (row >= GRID_ROWS) { this.finishRun('stack'); return; }
+    if (row >= MAX_STACK_ROWS) { this.finishRun('stack'); return; }
     const color = this.currentColor;
-    this.blocks.push({ col, row, color, colorIndex: COLORS.indexOf(color as typeof COLORS[number]), mass: PHYSICS.standardMass });
-    this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
     const landed = this.worldBlockPosition({ col, row });
+    this.blocks.push({ col, row, color, colorIndex: COLORS.indexOf(color as typeof COLORS[number]), mass: PHYSICS.standardMass });
+    this.collectThermalOrb(landed.x, landed.y);
+    this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
     const impactMomentum = PHYSICS.standardMass * Math.max(240, (this.viewportHeight - landed.y) / .25);
     const falling = this.add.image(landed.x, LAYOUT.craneY + 108, `block-${color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10);
     this.dropInProgress = true;
@@ -523,14 +563,23 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.shake(SHAKE_MS, 7 / this.viewportWidth);
     const targetRow = Math.max(0, ...this.blocks.filter((b) => b.col === this.targetColumn()).map((b) => b.row + 1));
     const impactY = (this.barge.y ?? this.riverSurfaceY - 24) + LAYOUT.deckOffset - (targetRow + 1) * BLOCK_ROW_STEP - 12;
+    const shockwave = this.add.graphics().setDepth(12).setBlendMode(Phaser.BlendModes.ADD);
+    shockwave.lineStyle(5, 0xffe066, .95).strokeCircle(this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, impactY, 12);
+    this.tweens.add({ targets: shockwave, alpha: 0, scaleX: 9, scaleY: 3, duration: 320, onComplete: () => shockwave.destroy() });
+    this.cameras.main.shake(65, 8 / this.viewportWidth);
+    this.time.timeScale = .08;
+    if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
+    this.hitStopTimer = setTimeout(() => { this.time.timeScale = 1; this.hitStopTimer = undefined; }, 65);
     this.tweens.killTweensOf(this.hammer);
     this.tweens.add({ targets: this.hammer, y: impactY, duration: 110, ease: 'Quad.In', onComplete: () => {
       this.tweens.add({ targets: this.hammer, y: LAYOUT.hammerY, duration: 260, ease: 'Cubic.Out' });
     } });
-    this.sparkEmitter.explode(Math.max(25, VFX.sparkCount), this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale);
+    this.sparkEmitter.explode(35, this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale);
     audio.smash();
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
+      const callout = result.clusters.length >= 3 ? 'TRIPLE FORGE!' : result.clusters.length === 2 ? 'DOUBLE WELD!' : 'LOAD LIGHTENED!';
+      this.scene.get('UiScene')?.events.emit('spectacle', callout);
       for (const _cluster of result.clusters) {
         this.totalWelds += 1;
         if (this.totalWelds > 0 && this.totalWelds % 5 === 0) this.activateOverdrive();
@@ -560,8 +609,9 @@ export class GameScene extends Phaser.Scene {
   }
 
   private async revive(): Promise<void> {
-    if ((!this.gameOver && !this.rescuePrompt) || this.revived) return;
-    const granted = await requestRewardedAd('revive'); if (!granted) return;
+    if ((!this.gameOver && !this.rescuePrompt) || this.revived || this.adBusy) return;
+    this.adBusy = true;
+    const granted = await requestRewardedAd('revive'); this.adBusy = false; if (!granted) return;
     this.revived = true; this.gameOver = false; this.rescuePrompt = false; this.invulnerableUntil = this.elapsed + 2.5; this.barge.angle = 0; this.barge.angularVelocity = 0;
     this.sinking = false; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
     this.tweens.killTweensOf(this.bargeVisual); this.bargeVisual.setY(this.barge.y).setAlpha(1);
@@ -570,8 +620,10 @@ export class GameScene extends Phaser.Scene {
     this.scene.get('UiScene').events.emit('revived'); gameplayStart(); this.emitHud();
   }
   private async doubleScore(): Promise<void> {
-    if (!this.gameOver || this.doubledScore) return;
-    if (await requestRewardedAd('doubleScore')) {
+    if (!this.gameOver || this.doubledScore || this.adBusy) return;
+    this.adBusy = true;
+    const granted = await requestRewardedAd('doubleScore'); this.adBusy = false;
+    if (granted) {
       this.doubledScore = true;
       this.score *= 2; this.distanceMeters *= 2; this.best = Math.max(this.best, this.score);
       try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* keep score for this run */ }
@@ -579,6 +631,11 @@ export class GameScene extends Phaser.Scene {
     }
   }
   private retry(): void {
+    this.gameOver = false; this.rescuePrompt = false; this.sinking = false; this.adBusy = false;
+    this.barge.angle = 0; this.barge.angularVelocity = 0; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
+    this.blocks = []; this.debrisBodies.forEach(({ sprite }) => sprite.setVisible(false)); this.debrisBodies = [];
+    this.dropInProgress = false; this.bufferedDropUntil = 0; this.distanceMeters = 0; this.score = 0; this.combo = 1;
+    this.scene.get('UiScene')?.events.emit('reset');
     this.retries += 1;
     this.tweens.killAll(); this.time.removeAllEvents(); this.sparkEmitter?.stop(); this.sparkEmitter?.killAll(); this.emberEmitter?.stop(); this.emberEmitter?.killAll(); this.steamEmitter?.stop(); this.steamEmitter?.killAll();
     gameplayStop(); this.scene.stop('UiScene');
@@ -639,6 +696,30 @@ export class GameScene extends Phaser.Scene {
       if (progress >= 1) ripple.sprite.setVisible(false);
     }
   }
+  private collectThermalOrb(x: number, y: number): boolean {
+    const index = this.thermalOrbs.findIndex((orb) => Math.abs(orb.x - x) < 48 && Math.abs(orb.y - y) < 160);
+    if (index < 0) return false;
+    const [orb] = this.thermalOrbs.splice(index, 1); orb.sprite.destroy();
+    this.score += 250; this.blocks.forEach((block) => { block.mass *= .9; });
+    this.sparkEmitter.explode(24, x, y); audio.overdrive();
+    this.scene.get('UiScene')?.events.emit('spectacle', '+250 MAGMA BOOST!  LOAD VENTED');
+    this.emitHud(); return true;
+  }
+  private advanceThermalOrbs(delta: number): void {
+    while (this.distanceMeters >= this.nextThermalAt) {
+      const y = this.riverSurfaceY - 38;
+      const spawnX = Math.min(this.viewportWidth + 60, this.bargeX + 180);
+      const sprite = this.add.image(spawnX, y, 'magma-orb').setDisplaySize(48, 48).setBlendMode(Phaser.BlendModes.ADD).setDepth(7);
+      this.thermalOrbs.push({ sprite, x: spawnX, y }); this.nextThermalAt += 180;
+    }
+    const drift = this.cruiseSpeed * .12 * delta;
+    for (let i = this.thermalOrbs.length - 1; i >= 0; i -= 1) {
+      const orb = this.thermalOrbs[i]; orb.x -= drift; orb.y = this.riverSurfaceY - 38 + Math.sin(this.visualTime * 3 + i) * 10;
+      orb.sprite.setPosition(orb.x, orb.y).setRotation(this.visualTime * 1.4).setScale(1 + .12 * Math.sin(this.visualTime * 8));
+      if (Math.abs(orb.x - this.bargeX) < 62 && Math.abs(orb.y - ((this.barge.y ?? this.riverSurfaceY) - 20)) < 76) this.collectThermalOrb(orb.x, orb.y);
+      else if (orb.x < -70) { orb.sprite.destroy(); this.thermalOrbs.splice(i, 1); }
+    }
+  }
   private advanceGate(delta: number): void {
     if (this.distanceMeters >= this.nextGateAt && this.gateX < -500) {
       this.gateClearance = Phaser.Math.Between(3, 5); this.gateX = this.viewportWidth + 150; this.nextGateAt += PORT_INTERVAL;
@@ -666,7 +747,6 @@ export class GameScene extends Phaser.Scene {
           this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 55);
           this.spawnLavaSplash(this.bargeX, this.riverSurfaceY - 8, 14);
           this.scene.get('UiScene')?.events.emit('gateHit', cut);
-          if (cut >= 4) this.finishRun('gate');
         }
         this.gateX = -1000; this.gateVisual.setVisible(false);
       }
@@ -729,6 +809,7 @@ export class GameScene extends Phaser.Scene {
       stepCruise(cruise, delta, overdrive, surge, this.elapsed < this.speedDipUntil ? .48 : 1);
       this.distanceMeters = cruise.distanceMeters; this.cruiseSpeed = cruise.speed;
       while (this.distanceMeters >= this.nextPortAt) this.deliverAtSmelterPort();
+      this.advanceThermalOrbs(delta);
     }
     stepBarge(this.barge, this.blocks, delta, this.buoyancy, this.visualTime, this.riverSurfaceY - 24);
     const loadRatio = hullLoadRatio(this.blocks, HULL_CRITICAL_MASS);
@@ -752,7 +833,7 @@ export class GameScene extends Phaser.Scene {
       this.sparkEmitter.explode(2, this.bargeX - this.worldScale * (LAYOUT.bargeWidth / 2 - 12), this.bargeVisual.y + 14 * this.worldScale);
     }
     if (this.started) this.advanceGate(delta);
-    if (this.started && (Math.abs(this.barge.angle) >= TIP_ANGLE || this.blocks.some((block) => block.row >= GRID_ROWS))) {
+    if (this.started && Math.abs(this.barge.angle) >= TIP_ANGLE) {
       if (!this.revived && !this.rescuePrompt && Math.abs(this.barge.angle) >= TIP_ANGLE) {
         this.rescuePrompt = true; this.scene.get('UiScene')?.events.emit('rescuePrompt');
         this.time.delayedCall(3500, () => { if (this.rescuePrompt) { this.rescuePrompt = false; this.finishRun('capsized'); } });
@@ -809,6 +890,14 @@ export class GameScene extends Phaser.Scene {
     });
     const beamStart = LAYOUT.craneY + 136, beamLength = Math.max(0, ghostPosition.y - beamStart);
     this.laserTile.setPosition(ghostPosition.x, beamStart).setSize(3, beamLength).setTilePosition(0, -this.visualTime * 40).setVisible(beamLength > 0);
+    this.aimGraphics.clear();
+    const bracket = 15 * this.worldScale, bx = ghostPosition.x, by = ghostPosition.y;
+    this.aimGraphics.lineStyle(3, 0x00eaff, .96);
+    this.aimGraphics.lineBetween(bx - bracket, by - bracket, bx - 4, by - bracket); this.aimGraphics.lineBetween(bx - bracket, by - bracket, bx - bracket, by - 4);
+    this.aimGraphics.lineBetween(bx + bracket, by - bracket, bx + 4, by - bracket); this.aimGraphics.lineBetween(bx + bracket, by - bracket, bx + bracket, by - 4);
+    this.aimGraphics.lineBetween(bx - bracket, by + bracket, bx - 4, by + bracket); this.aimGraphics.lineBetween(bx - bracket, by + bracket, bx - bracket, by + 4);
+    this.aimGraphics.lineBetween(bx + bracket, by + bracket, bx + 4, by + bracket); this.aimGraphics.lineBetween(bx + bracket, by + bracket, bx + bracket, by + 4);
+    this.aimGraphics.fillStyle(0xffe066, .9).fillCircle(bx, by, 2.5 * this.worldScale);
     this.ghostSprite.setTexture('ghost-block').setTint(Phaser.Display.Color.HexStringToColor(this.currentColor).color)
       .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(ghostPosition.x, ghostPosition.y)
       .setRotation(this.barge.angle).setAlpha(.48 + .12 * Math.sin(this.visualTime * 6)).setVisible(true);
@@ -820,6 +909,7 @@ export class GameScene extends Phaser.Scene {
     if (hot) this.heldBlockSprite.setTint(Math.sin(this.visualTime * 20) > 0 ? 0xff6a21 : 0xffffff).setAlpha(.72 + .28 * Math.sin(this.visualTime * 20));
     else this.heldBlockSprite.clearTint().setAlpha(1);
     let seamCount = 0;
+    this.plasmaGraphics.clear();
     if (this.hasValidWeld) {
       const pulse = .72 + .28 * Math.sin(this.visualTime * 8);
       for (const cluster of findWeldClusters(this.blocks)) for (const block of cluster) for (const next of cluster) {
@@ -832,6 +922,12 @@ export class GameScene extends Phaser.Scene {
         seam.setPosition(center.x, center.y).setRotation(this.barge.angle + (horizontal ? Math.PI / 2 : 0))
           .setDisplaySize((horizontal ? BLOCK_HEIGHT : BLOCK_WIDTH) * this.worldScale * .78, 8 * this.worldScale)
           .setAlpha(pulse).setVisible(true);
+        const p1 = this.worldBlockPosition(block), p2 = this.worldBlockPosition(next);
+        const dx = p2.x - p1.x, dy = p2.y - p1.y;
+        const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+        const jitter = Math.sin(this.visualTime * 47 + seamCount * 3) * 8;
+        this.plasmaGraphics.lineStyle(4, 0xffffff, .95).lineBetween(p1.x, p1.y, mx + jitter, my - jitter);
+        this.plasmaGraphics.lineStyle(2, 0xffe066, .95).lineBetween(mx + jitter, my - jitter, p2.x, p2.y);
       }
     }
     for (let index = seamCount; index < this.weldSeams.length; index += 1) this.weldSeams[index].setVisible(false);
