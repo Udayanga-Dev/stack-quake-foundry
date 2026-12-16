@@ -1,6 +1,6 @@
-import { CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE } from './config';
+import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE } from './config';
 
-export interface Block { col: number; row: number; color: string; mass: number; welded?: boolean; }
+export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; }
 export interface BargeState { angle: number; angularVelocity: number; }
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
 
@@ -38,7 +38,7 @@ export function findWeldClusters(blocks: readonly Block[]): Block[][] {
     while (queue.length) {
       const current = queue.pop()!;
       for (const candidate of [...unseen]) {
-        if (candidate.color === current.color && Math.abs(candidate.col - current.col) + Math.abs(candidate.row - current.row) === 1) {
+        if (candidate.colorIndex === current.colorIndex && Math.abs(candidate.col - current.col) + Math.abs(candidate.row - current.row) === 1) {
           unseen.delete(candidate); queue.push(candidate); cluster.push(candidate);
         }
       }
@@ -77,7 +77,7 @@ export function weldBlocks(blocks: Block[], pull: number = PHYSICS.centerPull): 
 }
 
 export function cellScreenPosition(col: number, row: number, originY: number): { x: number; y: number } {
-  return { x: cellCenterX(col), y: originY - (row + 0.5) * CELL_SIZE };
+  return { x: cellCenterX(col), y: originY - (row + 0.5) * BLOCK_ROW_STEP };
 }
 
 export function gridOccupancy(blocks: readonly Block[]): number { return blocks.length / (GRID_COLUMNS * GRID_ROWS); }
