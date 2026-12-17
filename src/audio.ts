@@ -78,6 +78,13 @@ const SECTOR_MUSIC = [
   { bpm: 108, roots: [38, 39, 36, 34], triads: [[50, 53, 57], [51, 54, 58], [48, 52, 55], [46, 50, 53]] },
   { bpm: 122, roots: [38, 41, 36, 34], triads: [[50, 53, 57], [53, 57, 60], [48, 52, 55], [46, 50, 53]] },
 ] as const;
+const ZONE_MUSIC: ReadonlyArray<{ theme: number; transpose: number }> = [
+  { theme: 0, transpose: 0 },
+  { theme: 1, transpose: 0 },
+  { theme: 2, transpose: 0 },
+  { theme: 1, transpose: -2 },
+  { theme: 2, transpose: 1 },
+];
 const ARP_PATTERNS: ReadonlyArray<ReadonlyArray<number | null>> = [
   [0, null, null, null, null, null, 2, null, null, null, 1, null, null, null, 3, null],
   [0, null, 2, 1, null, 3, null, 2, 0, 2, null, 3, 1, null, 2, null],
@@ -126,6 +133,7 @@ export class AudioSynth {
   private nextNoteTime = 0;
   private stepIndex = 0;
   private musicSector = 0;
+  private musicZone = 0;
   private lastWarningAt = -10000;
   private lastWhooshAt = -10000;
   private motion: MotionState = { speedNorm: 0, boostActive: false, dangerLevel: 0, sectorIndex: 0, combo: 1 };
@@ -220,16 +228,17 @@ export class AudioSynth {
   private applyMusicLowpass(): void {
     if (!this.context || !this.musicLowpass) return;
     const now = this.context.currentTime;
+    const zoneShift = this.motion.sectorIndex === 3 ? -1100 : this.motion.sectorIndex === 4 ? 1500 : 0;
     const cutoff = this.musicPaused
       ? AUDIO.musicPauseCutoffHz
-      : 7600 + this.motion.speedNorm * 1200 + (this.motion.boostActive ? 1800 : 0);
+      : 7600 + this.motion.speedNorm * 1200 + (this.motion.boostActive ? 1800 : 0) + zoneShift;
     this.musicLowpass.frequency.setTargetAtTime(cutoff, now, this.musicPaused ? 0.24 : 0.34);
   }
   public setMotionState(state: Partial<MotionState>): void {
     if (state.speedNorm !== undefined) this.motion.speedNorm = clamp(state.speedNorm, 0, 1.4);
     if (state.boostActive !== undefined) this.motion.boostActive = state.boostActive;
     if (state.dangerLevel !== undefined) this.motion.dangerLevel = clamp(state.dangerLevel, 0, 1);
-    if (state.sectorIndex !== undefined) this.motion.sectorIndex = clamp(Math.round(state.sectorIndex), 0, 2);
+    if (state.sectorIndex !== undefined) this.motion.sectorIndex = clamp(Math.round(state.sectorIndex), 0, 4);
     if (state.combo !== undefined) this.motion.combo = Math.max(1, state.combo);
     this.applyMotionState();
   }
@@ -828,7 +837,8 @@ export class AudioSynth {
     if (!this.context || this.schedulerId !== undefined) return;
     this.nextNoteTime = this.context.currentTime + 0.06;
     this.stepIndex = 0;
-    this.musicSector = clamp(Math.round(this.motion.sectorIndex), 0, 2);
+    this.musicZone = clamp(Math.round(this.motion.sectorIndex), 0, 4);
+    this.musicSector = ZONE_MUSIC[this.musicZone].theme;
     this.updateMusicDelayTime(this.musicSector);
     this.schedulerId = window.setInterval(() => this.schedulerTick(), 25);
   }
@@ -854,29 +864,35 @@ export class AudioSynth {
     while (this.nextNoteTime < horizon && guard < 10) {
       const step = this.stepIndex;
       if (step % 16 === 0) {
-        const nextSector = clamp(Math.round(this.motion.sectorIndex), 0, 2);
-        if (nextSector !== this.musicSector) {
-          this.musicSector = nextSector;
-          this.updateMusicDelayTime(nextSector);
+        const nextZone = clamp(Math.round(this.motion.sectorIndex), 0, 4);
+        const nextTheme = ZONE_MUSIC[nextZone].theme;
+        if (nextZone !== this.musicZone || nextTheme !== this.musicSector) {
+          this.musicZone = nextZone;
+          if (nextTheme !== this.musicSector) {
+            this.musicSector = nextTheme;
+            this.updateMusicDelayTime(nextTheme);
+          }
         }
       }
-      const sector = this.musicSector;
+      const sector = ZONE_MUSIC[this.musicZone].theme;
       const cfg = SECTOR_MUSIC[sector];
       const stepDur = 60 / cfg.bpm / 4;
       const swing = step % 2 === 1 ? stepDur * 0.06 : 0;
-      this.scheduleStep(step, this.nextNoteTime + swing, sector);
+      this.scheduleStep(step, this.nextNoteTime + swing, this.musicZone);
       this.nextNoteTime += stepDur;
       this.stepIndex = (step + 1) % 64;
       guard += 1;
     }
   }
-  private scheduleStep(step: number, when: number, sectorIndex: number): void {
-    const sector = clamp(Math.round(sectorIndex), 0, 2);
+  private scheduleStep(step: number, when: number, zoneIndex: number): void {
+    const zone = clamp(Math.round(zoneIndex), 0, 4);
+    const sector = ZONE_MUSIC[zone].theme;
+    const transpose = ZONE_MUSIC[zone].transpose;
     const cfg = SECTOR_MUSIC[sector];
     const inBar = step % 16;
     const bar = Math.floor(step / 16) % 4;
-    const root = cfg.roots[bar];
-    const triad = cfg.triads[bar];
+    const root = cfg.roots[bar] + transpose;
+    const triad = cfg.triads[bar].map((note) => note + transpose);
     const driveActive = this.motion.boostActive || this.motion.combo >= 2;
     const dangerActive = this.motion.dangerLevel > 0.7;
     const bright = driveActive ? 1.35 : 1;

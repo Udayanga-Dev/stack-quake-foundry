@@ -1,5 +1,13 @@
 import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE } from './config';
 
+export const PERK_MULTIPLIERS = {
+  wideKeelStability: 1.12,
+  coolantVentLoadCut: 0.35,
+  magPullCenter: 1.5,
+  overdriveAnvilScore: 1.25,
+  overdriveAnvilSurge: 1.25,
+} as const;
+
 export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; wildcard?: boolean; tier?: number; }
 export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; tiltAssistSeconds?: number; }
 export interface CruiseState { distanceMeters: number; speed: number; }
