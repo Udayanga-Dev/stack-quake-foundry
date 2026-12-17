@@ -152,8 +152,8 @@ export class UiScene extends Phaser.Scene {
     // Right: BEST + PAUSE + MUTE
     this.bestCaption = this.add.text(0, 0, 'BEST', { fontFamily: UI_FONT, fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(1, 0.5);
     this.bestText = this.add.text(0, 0, '000,000', { fontFamily: UI_FONT, fontSize: '16px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(1, 0.5);
-    this.sectorText = this.add.text(0, 0, 'S1 · SLAG CANAL', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8', fontStyle: 'bold' }).setOrigin(1, 0.5);
-    this.scrapText = this.add.text(0, 0, 'SCRAP 0', { fontFamily: UI_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(1, 0.5);
+    this.sectorText = this.add.text(0, 0, 'S1 · SLAG CANAL', { fontFamily: UI_FONT, fontSize: '12px', color: '#94A3B8', fontStyle: 'bold' }).setOrigin(1, 0.5);
+    this.scrapText = this.add.text(0, 0, 'SCRAP 0', { fontFamily: UI_FONT, fontSize: '12px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(1, 0.5);
     this.pauseButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
     this.pauseIcon = this.add.graphics().setDepth(1);
     this.pauseButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('pause'));
@@ -258,8 +258,8 @@ export class UiScene extends Phaser.Scene {
     const bestX = pauseX - 22;
     this.bestCaption?.setPosition(bestX, 11).setVisible(!narrow);
     this.bestText?.setPosition(bestX, 27).setVisible(!narrow);
-    this.sectorText?.setPosition(bestX, 44).setVisible(!narrow);
-    this.scrapText?.setPosition(bestX, 60).setVisible(!narrow);
+    this.sectorText?.setPosition(bestX, 46).setVisible(!narrow);
+    this.scrapText?.setPosition(bestX, 62).setVisible(!narrow);
 
     // Bottom smash/weld button above minimal 48px ad safe rail
     const btnScale = Math.min(1, (width - 24) / 320);
