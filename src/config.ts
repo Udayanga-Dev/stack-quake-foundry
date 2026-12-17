@@ -8,6 +8,7 @@ export const MAX_STACK_ROWS = 8;
 export const CELL_SIZE = 66;
 export const BLOCK_WIDTH = 66;
 export const BLOCK_HEIGHT = 50;
+export const INGOT_VISUAL_HEIGHT_SCALE = 0.72;
 export const BLOCK_ROW_STEP = 48;
 export const HITBOX_SCALE = 0.92;
 export const MAX_TILT_DEG = 30;
