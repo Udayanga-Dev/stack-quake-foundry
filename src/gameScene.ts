@@ -75,6 +75,8 @@ export class GameScene extends Phaser.Scene {
   private worldScale = 1;
   private lavaTile!: Phaser.GameObjects.TileSprite;
   private weldSeams: Phaser.GameObjects.Image[] = [];
+  private weldSeamFlash = 0;
+  private blockFallOffsets = new Map<Block, { offset: number; velocity: number }>();
   private deliveryBeam?: Phaser.GameObjects.Graphics;
   private deliveryPort?: Phaser.GameObjects.Graphics;
   private portLabel!: Phaser.GameObjects.Text;
@@ -178,6 +180,7 @@ export class GameScene extends Phaser.Scene {
     this.autoDropDuration = AUTO_DROP_START_SECONDS; this.autoDropRemaining = AUTO_DROP_START_SECONDS; this.loadVentClock = 0; this.currentFailure = 'stack';
     this.currentColor = COLORS[0]; this.colorBag = []; this.hasValidWeld = false; this.dropInProgress = false;
     this.openingBlockIndex = 1; this.firstDeckBlock = false; this.firstWeldPromptShown = false; this.weldPrompt?.destroy(); this.weldPrompt = undefined;
+    this.weldSeamFlash = 0; this.blockFallOffsets.clear();
     this.fluxDropCounter = 0; this.nextFluxAt = 10; this.streak = 1; this.sectorIndex = 0; this.gateClearedThisLeg = false; this.bridgeHitsThisLeg = 0;
     this.loadHullProgress();
     const hull = this.hullConfig();
@@ -1656,6 +1659,24 @@ export class GameScene extends Phaser.Scene {
       },
     });
   }
+  private settleWithGravity(): void {
+    const previousRows = new Map<Block, number>();
+    for (const block of this.blocks) previousRows.set(block, block.row);
+    settleBlocks(this.blocks);
+    for (const block of this.blocks) {
+      const previousRow = previousRows.get(block);
+      if (previousRow === undefined || previousRow <= block.row) continue;
+      const existing = this.blockFallOffsets.get(block);
+      this.blockFallOffsets.set(block, {
+        offset: (existing?.offset ?? 0) - (previousRow - block.row),
+        velocity: existing?.velocity ?? 0,
+      });
+    }
+    this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
+    if (this.hasValidWeld) this.weldSeamFlash = 1;
+    this.renderWorld();
+    this.emitHud();
+  }
   private deliverAtSmelterPort(): void {
     this.portHarvested = true;
     this.portFlashIntensity = 1;
@@ -1667,7 +1688,10 @@ export class GameScene extends Phaser.Scene {
     this.tweens.add({ targets: this.barge, angle: 0, duration: 750, ease: 'Cubic.Out' });
     const cargo = this.blocks.filter(isForgedIngot).sort((a, b) => b.row - a.row);
     const pipCount = cargo.reduce((sum, block) => sum + ((block.tier ?? 1) >= 3 ? 2 : 1), 0);
-    if (pipCount >= 3) {
+    if (cargo.length === 0) {
+      this.streak = 1;
+      this.showRewardPopup('NO INGOTS · RAW KEPT', 0x94A3B8);
+    } else if (pipCount >= 3) {
       this.streak = Math.min(3, this.streak + 1);
       const bonus = 400 * this.streak;
       this.score += bonus;
@@ -1684,24 +1708,12 @@ export class GameScene extends Phaser.Scene {
       this.showRewardPopup('CLEAN RUN +500', 0x38BDF8);
     }
     this.bridgeHitsThisLeg = 0; this.gateClearedThisLeg = false;
-    const rawBlocks = this.blocks.filter((block) => !isForgedIngot(block));
-    if (rawBlocks.length) {
-      for (const block of rawBlocks) {
-        const position = this.worldBlockPosition(block);
-        this.launchDebris(block, position, Phaser.Math.Between(80, 200), Phaser.Math.Between(-120, -20), Phaser.Math.FloatBetween(-3, 3));
-      }
-      this.blocks = this.blocks.filter((block) => isForgedIngot(block));
-      settleBlocks(this.blocks);
-      const salvage = rawBlocks.length * 20;
-      this.score += salvage; this.addScrap(Math.floor(rawBlocks.length * 0.25));
-      this.showRewardPopup(`RAW SALVAGE +${salvage}`, 0x94A3B8);
-      this.renderWorld(); this.emitHud();
-    }
     cargo.forEach((block, index) => this.time.delayedCall(index * 110, () => {
       const currentIndex = this.blocks.indexOf(block);
       if (currentIndex < 0) return;
       const position = this.worldBlockPosition(block);
-      this.blocks.splice(currentIndex, 1); settleBlocks(this.blocks);
+      this.blocks.splice(currentIndex, 1);
+      this.settleWithGravity();
       const payout = 500 * (index + 1);
       this.score += payout;
       this.portFlashIntensity = Math.min(1.25, this.portFlashIntensity + .35);
@@ -1710,7 +1722,6 @@ export class GameScene extends Phaser.Scene {
       this.sparkEmitter.explode(16, position.x, position.y);
       this.steamEmitter.explode(6, position.x, position.y);
       this.showRewardPopup(`+${payout.toLocaleString('en-US')}  ·  INGOT ${index + 1}`, 0xF59E0B);
-      this.renderWorld(); this.emitHud();
     }));
   }
   private showFirstWeldPrompt(): void {
@@ -1879,6 +1890,15 @@ export class GameScene extends Phaser.Scene {
 
   private renderWorld(dt = 0): void {
     this.renderSpeedLines(dt);
+    if (this.blockFallOffsets.size) {
+      for (const [block, fall] of this.blockFallOffsets) {
+        if (!this.blocks.includes(block)) { this.blockFallOffsets.delete(block); continue; }
+        fall.velocity += 46 * dt;
+        fall.offset = Math.min(0, fall.offset + fall.velocity * dt);
+        if (fall.offset >= 0) this.blockFallOffsets.delete(block);
+      }
+    }
+    this.weldSeamFlash = Math.max(0, this.weldSeamFlash - dt * 1.8);
     const boatY = this.barge.y ?? this.riverSurfaceY - 24;
     const visualAngle = this.barge.angle + this.planingPitch;
     this.bargeVisual.setPosition(this.bargeX, boatY).setRotation(visualAngle);
@@ -1976,10 +1996,11 @@ export class GameScene extends Phaser.Scene {
     this.blocks.forEach((block, index) => {
       if (this.dropInProgress && index === this.blocks.length - 1) return;
       const position = this.worldBlockPosition(block);
+      const fall = this.blockFallOffsets.get(block);
       const sprite = this.blockSprites[index];
       sprite.setTexture(isForgedIngot(block) ? this.ingotTexture(block) : this.blockTexture(block.color))
         .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale * (isForgedIngot(block) ? .72 : 1))
-        .setPosition(position.x, position.y).setRotation(visualAngle).setVisible(true);
+        .setPosition(position.x, position.y + (fall?.offset ?? 0) * BLOCK_ROW_STEP * this.worldScale).setRotation(visualAngle).setVisible(true);
     });
 
     // Crisp aiming laser sightline (#38BDF8 2px dashed at 0.65 alpha, pulsing #FBBF24 on MATCH!)
@@ -2033,7 +2054,7 @@ export class GameScene extends Phaser.Scene {
     let seamCount = 0;
     this.plasmaGraphics.clear();
     if (this.hasValidWeld) {
-      const pulse = .72 + .28 * Math.sin(this.visualTime * 8);
+      const pulse = Math.min(1.3, .72 + .28 * Math.sin(this.visualTime * 8) + this.weldSeamFlash * .55);
       for (const cluster of findWeldClusters(this.blocks)) for (const block of cluster) for (const next of cluster) {
         if (!((block.col + 1 === next.col && block.row === next.row) || (block.row + 1 === next.row && block.col === next.col))) continue;
         const horizontal = block.row === next.row, midCol = (block.col + next.col) / 2, midRow = (block.row + next.row) / 2;
