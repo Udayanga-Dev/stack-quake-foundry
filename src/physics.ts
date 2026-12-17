@@ -11,6 +11,12 @@ export function cellCenterX(col: number): number { return (col - (GRID_COLUMNS -
 export function isValidCell(col: number, row: number): boolean { return col >= 0 && col < GRID_COLUMNS && row >= 0 && row < GRID_ROWS; }
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
+export function dropWouldMatch(blocks: readonly Block[], col: number, colorIndex: number): boolean {
+  const row = columnHeight(blocks, col);
+  return [[col - 1, row], [col + 1, row], [col, row - 1]].some(([neighborCol, neighborRow]) =>
+    blocks.some((block) => block.col === neighborCol && block.row === neighborRow && block.colorIndex === colorIndex),
+  );
+}
 export function isForgedIngot(block: Block): boolean { return block.welded === true; }
 export function hullLoadRatio(blocks: readonly Block[], criticalMass = PHYSICS.criticalHullMass): number {
   return clampRatio(blocks.reduce((sum, block) => sum + block.mass, 0) / criticalMass, 0, 1);
