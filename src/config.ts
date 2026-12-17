@@ -39,7 +39,7 @@ export const PALETTE = {
   TEXT: '#F2F5FA', MUTED: '#AAB4C5', STABLE: '#38BDF8', CAUTION: '#FFB800', DANGER: '#FF4D1A',
 } as const;
 export const PHYSICS = {
-  gravity: 1.10, buoyancy: 28.0, magmaDamping: 8.0, baseInertia: 3.2, standardMass: 1,
+  gravity: 1.10, buoyancy: 33.04, magmaDamping: 9.2, baseInertia: 3.2, standardMass: 1,
   ingotMass: 0.6, criticalHullMass: HULL_CRITICAL_MASS, smashImpulse: 0.65, missImpulse: 0.18, centerPull: 1,
   blockFriction: 0.92, angularLimit: 2.2,
   boatDraftPerMass: 2.8, maxBoatDraft: 40, boatVerticalSpring: 8.5, boatVerticalDamping: 4.6,
@@ -89,7 +89,29 @@ export const BOAT_WAVE_SURGE_PX = 12;
 export const BOAT_PLANING_PITCH_DEG = -1.8;
 export const BOOST_CAMERA_ZOOM = 0.965;
 export const BOOST_SPEED_MULTIPLIER = 1.7;
-export const HUD_HEIGHT = 92;
+export const HUD_HEIGHT = 76;
+export const AD_RAIL_HEIGHT = 48;
+export const GOLD_FLUX_COLOR = '#FFC94A';
+export const WELD_TIERS = {
+  forged: { min: 2, multiplier: 1, massScale: 0.6 },
+  heavy: { min: 3, multiplier: 2.5, massScale: 0.55 },
+  mega: { min: 4, multiplier: 4, massScale: 0.45 },
+} as const;
+export const SECTOR_LENGTH = 1000;
+export const SECTORS = [
+  { id: 'S1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1 },
+  { id: 'S2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.08 },
+  { id: 'S3', name: 'DEEP CORE', colors: 4, swell: 1.7, current: 1.16 },
+] as const;
+export const STORAGE_SCRAP_KEY = 'stack-quake-foundry-scrap';
+export const STORAGE_HULLS_KEY = 'stack-quake-foundry-unlocked-hulls';
+export const STORAGE_SELECTED_HULL_KEY = 'stack-quake-foundry-selected-hull';
+export const HULLS = [
+  { id: 'standard', name: 'Standard Barge', cost: 0, stability: 1, maxLoad: 1, boost: 1, weldPush: 1 },
+  { id: 'wide', name: 'Wide-Keel Tanker', cost: 250, stability: 1.18, maxLoad: 1.18, boost: 1, weldPush: 1 },
+  { id: 'ironclad', name: 'Ironclad Twin-Jet', cost: 600, stability: 1, maxLoad: 1, boost: 1.2, weldPush: 1.1 },
+] as const;
+export type HullId = typeof HULLS[number]['id'];
 export const BRIDGE_RECOIL_PX = 48;
 export const ENVIRONMENT_OFFSCREEN_BUFFER = 160;
 export const ENVIRONMENT_SCROLL_FACTOR = 2.1;

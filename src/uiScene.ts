@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { GAME_HEIGHT, GAME_WIDTH, HUD_HEIGHT, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL } from './config';
+import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
 
@@ -22,6 +22,12 @@ export interface HudState {
   loadRatio: number;
   boostRatio: number;
   boostMultiplier: number;
+  streak: number;
+  quotaPips: number;
+  scrap: number;
+  hull: string;
+  sector: string;
+  sectorId: string;
 }
 
 type OverlayMode = 'start' | 'pause' | 'rescue' | 'gameover' | undefined;
@@ -66,6 +72,9 @@ export class UiScene extends Phaser.Scene {
   private loadText!: Phaser.GameObjects.Text;
   private tiltText!: Phaser.GameObjects.Text;
   private speedText!: Phaser.GameObjects.Text;
+  private quotaGraphics!: Phaser.GameObjects.Graphics;
+  private sectorText!: Phaser.GameObjects.Text;
+  private scrapText!: Phaser.GameObjects.Text;
 
   private smashButton!: Phaser.GameObjects.Container;
   private smashFrame!: Phaser.GameObjects.Graphics;
@@ -89,7 +98,8 @@ export class UiScene extends Phaser.Scene {
     score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
     started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00B4D8',
     hasValidWeld: false, weldCount: 0, nextPort: 500, portProgress: 0, loadRatio: 0,
-    boostRatio: 0, boostMultiplier: 1,
+    boostRatio: 0, boostMultiplier: 1, streak: 1, quotaPips: 0, scrap: 0, hull: 'standard',
+    sector: 'SLAG CANAL', sectorId: 'S1',
   };
 
   public constructor() { super('UiScene'); }
@@ -110,41 +120,45 @@ export class UiScene extends Phaser.Scene {
       score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
       started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00B4D8',
       hasValidWeld: false, weldCount: 0, nextPort: 500, portProgress: 0, loadRatio: 0,
-      boostRatio: 0, boostMultiplier: 1,
+      boostRatio: 0, boostMultiplier: 1, streak: 1, quotaPips: 0, scrap: 0, hull: 'standard',
+      sector: 'SLAG CANAL', sectorId: 'S1',
     };
     this.buttonWeldState = undefined;
     this.dangerPulse = false;
     this.portNearPulse = false;
     this.lastMutedRendered = undefined;
 
-    this.headerBar = this.add.rectangle(GAME_WIDTH / 2, HUD_HEIGHT / 2, GAME_WIDTH, HUD_HEIGHT, 0x0B111E, 0.96).setDepth(-20);
+    this.headerBar = this.add.rectangle(GAME_WIDTH / 2, HUD_HEIGHT / 2, GAME_WIDTH, HUD_HEIGHT, 0x080C14, 0.82).setDepth(-20);
     this.hudModules = this.add.graphics().setDepth(-19);
 
-    // Left module
-    this.scoreCaption = this.add.text(0, 0, 'SCORE', { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold' });
-    this.scoreText = this.add.text(0, 0, '000,000', { fontFamily: NUM_FONT, fontSize: '26px', color: '#F8FAFC', fontStyle: 'bold' });
+    // Left: compact SCORE + inline streak combo + NEXT icon
+    this.scoreCaption = this.add.text(0, 0, 'SCORE', { fontFamily: UI_FONT, fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 });
+    this.scoreText = this.add.text(0, 0, '000,000', { fontFamily: UI_FONT, fontSize: '26px', color: '#F8FAFC', fontStyle: 'bold' });
     this.comboBg = this.add.graphics().setDepth(-18);
-    this.comboText = this.add.text(0, 0, 'COMBO x1', { fontFamily: NUM_FONT, fontSize: '13px', color: '#FFE3A3', fontStyle: 'bold' }).setOrigin(0.5);
-    this.nextCaption = this.add.text(0, 0, 'NEXT', { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold' }).setOrigin(0.5);
-    this.nextFrame = this.add.rectangle(0, 0, 40, 32, 0x0F172A, 1).setStrokeStyle(1.5, BEVEL);
-    this.nextPreview = this.add.image(0, 0, 'block-#00B4D8').setDisplaySize(34, 26);
+    this.comboText = this.add.text(0, 0, '', { fontFamily: UI_FONT, fontSize: '16px', color: '#FFD166', fontStyle: 'bold' }).setOrigin(0, 0.5).setVisible(false);
+    this.nextCaption = this.add.text(0, 0, 'NEXT', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5);
+    this.nextFrame = this.add.rectangle(0, 0, 36, 30, 0x0F172A, 1).setStrokeStyle(1, BEVEL);
+    this.nextPreview = this.add.image(0, 0, 'block-#00B4D8').setDisplaySize(32, 26);
 
-    // Center module
-    this.portText = this.add.text(0, 20, 'PORT 1 · 0 / 500m', { fontFamily: NUM_FONT, fontSize: '14px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
+    // Center: port distance, thin bar, quota pips, inline telemetry
+    this.portText = this.add.text(0, 0, 'PORT 1 · 0/500m', { fontFamily: UI_FONT, fontSize: '13px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
     this.portBarGraphics = this.add.graphics().setDepth(-17);
+    this.quotaGraphics = this.add.graphics().setDepth(-17);
     this.telemGraphics = this.add.graphics().setDepth(-17);
-    this.loadText = this.add.text(0, 0, 'LOAD 0%', { fontFamily: NUM_FONT, fontSize: '13px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
-    this.tiltText = this.add.text(0, 0, 'TILT 0°', { fontFamily: NUM_FONT, fontSize: '13px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
-    this.speedText = this.add.text(0, 0, 'SPEED 110 KT', { fontFamily: NUM_FONT, fontSize: '13px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
+    this.loadText = this.add.text(0, 0, 'LOAD 0%', { fontFamily: UI_FONT, fontSize: '12px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
+    this.tiltText = this.add.text(0, 0, 'TILT 0°', { fontFamily: UI_FONT, fontSize: '12px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
+    this.speedText = this.add.text(0, 0, '110 KT', { fontFamily: UI_FONT, fontSize: '12px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
 
-    // Right module
-    this.bestCaption = this.add.text(0, 0, 'BEST', { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold' }).setOrigin(1, 0.5);
-    this.bestText = this.add.text(0, 0, '000,000', { fontFamily: NUM_FONT, fontSize: '18px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(1, 0.5);
-    this.pauseButton = this.add.rectangle(0, 0, 40, 40, STEEL_CARD, 1).setStrokeStyle(1.5, BEVEL).setInteractive({ useHandCursor: true });
-    this.pauseIcon = this.add.graphics().setDepth(-15);
+    // Right: BEST + PAUSE + MUTE
+    this.bestCaption = this.add.text(0, 0, 'BEST', { fontFamily: UI_FONT, fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(1, 0.5);
+    this.bestText = this.add.text(0, 0, '000,000', { fontFamily: UI_FONT, fontSize: '16px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(1, 0.5);
+    this.sectorText = this.add.text(0, 0, 'S1 · SLAG CANAL', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8', fontStyle: 'bold' }).setOrigin(1, 0.5);
+    this.scrapText = this.add.text(0, 0, 'SCRAP 0', { fontFamily: UI_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(1, 0.5);
+    this.pauseButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
+    this.pauseIcon = this.add.graphics().setDepth(1);
     this.pauseButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('pause'));
-    this.soundButton = this.add.rectangle(0, 0, 40, 40, STEEL_CARD, 1).setStrokeStyle(1.5, BEVEL).setInteractive({ useHandCursor: true });
-    this.soundIcon = this.add.graphics().setDepth(-15);
+    this.soundButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
+    this.soundIcon = this.add.graphics().setDepth(1);
     this.soundButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
 
     // Bottom forged-steel Smash / Weld button
@@ -211,66 +225,45 @@ export class UiScene extends Phaser.Scene {
 
     this.headerBar?.setPosition(width / 2, HUD_HEIGHT / 2).setSize(width, HUD_HEIGHT);
     this.hudModules?.clear();
-    // Subtle bottom hairline on header bar
-    this.hudModules.lineStyle(1, 0x1E293B, 1).lineBetween(0, HUD_HEIGHT - 0.5, width, HUD_HEIGHT - 0.5);
+    this.hudModules.lineStyle(1, 0x1E293B, 0.8).lineBetween(0, HUD_HEIGHT - 0.5, width, HUD_HEIGHT - 0.5);
 
-    const centerW = narrow ? Math.min(340, width * 0.44) : Math.min(476, Math.max(380, width * 0.37));
     const centerX = width / 2;
+    const centerW = narrow ? Math.min(300, width * 0.42) : Math.min(440, Math.max(340, width * 0.36));
+    const leftPad = compact ? 8 : 20;
 
-    if (!narrow) {
-      const leftW = Math.min(358, Math.max(250, centerX - centerW / 2 - 20));
-      const rightW = Math.min(260, Math.max(200, width - (centerX + centerW / 2) - 20));
-      for (const [rx, rw] of [[12, leftW], [centerX - centerW / 2, centerW], [width - rightW - 12, rightW]] as const) {
-        this.hudModules.fillStyle(STEEL_CARD, 0.88).fillRoundedRect(rx, 6, rw, HUD_HEIGHT - 12, 8);
-        this.hudModules.lineStyle(1, BEVEL, 0.85).strokeRoundedRect(rx, 6, rw, HUD_HEIGHT - 12, 8);
-      }
-    }
-
-    // Left module positioning
-    const leftPad = compact ? 10 : 24;
-    this.scoreCaption?.setPosition(leftPad, 14);
-    this.scoreText?.setPosition(leftPad, 33).setFontSize(compact ? 22 : 26);
-
-    const comboX = compact ? leftPad + 48 : leftPad + 168;
-    const comboY = compact ? 74 : 50;
+    // Left
+    this.scoreCaption?.setPosition(leftPad, 7);
+    this.scoreText?.setPosition(leftPad, 18).setFontSize(compact ? 21 : 26);
     this.comboBg?.clear();
-    if (!compact) {
-      this.comboBg.fillStyle(0x233046, 1).fillRoundedRect(comboX - 48, comboY - 13, 96, 26, 5);
-      this.comboBg.lineStyle(1, 0x475569, 0.9).strokeRoundedRect(comboX - 48, comboY - 13, 96, 26, 5);
-    }
-    this.comboText?.setPosition(comboX, comboY).setVisible(!compact);
+    this.comboText?.setPosition(leftPad + (compact ? 100 : 128), 32);
+    const nextX = compact ? leftPad + 150 : leftPad + 176;
+    this.nextCaption?.setPosition(nextX, 12).setVisible(!compact);
+    this.nextFrame?.setPosition(nextX, 38).setSize(36, 30);
+    this.nextPreview?.setPosition(nextX, 38).setDisplaySize(32, 26);
 
-    const nextX = narrow ? leftPad + (compact ? 132 : 230) : Math.min(332, centerX - centerW / 2 - 42);
-    this.nextCaption?.setPosition(nextX, 20).setVisible(!compact);
-    this.nextFrame?.setPosition(nextX, compact ? 52 : 55).setSize(40, 32).setVisible(!compact);
-    this.nextPreview?.setPosition(nextX, compact ? 52 : 55).setDisplaySize(34, 26).setVisible(!compact);
+    // Center
+    this.portText?.setPosition(centerX, 11).setFontSize(compact ? 12 : 13);
+    const telemY = 56;
+    const badgeStep = narrow ? Math.min(88, centerW * 0.32) : Math.min(130, centerW * 0.31);
+    this.loadText?.setPosition(centerX - badgeStep, telemY).setFontSize(compact ? 11 : 12);
+    this.tiltText?.setPosition(centerX, telemY).setFontSize(compact ? 11 : 12);
+    this.speedText?.setPosition(centerX + badgeStep, telemY).setFontSize(compact ? 11 : 12);
 
-    // Right module positioning
-    const rightEdge = width - (compact ? 10 : 22);
-    const soundX = rightEdge - 20;
-    const pauseX = rightEdge - 68;
-    const btnY = 46;
-    this.pauseButton?.setPosition(pauseX, btnY).setSize(40, 40);
-    this.soundButton?.setPosition(soundX, btnY).setSize(40, 40);
+    // Right
+    const rightEdge = width - (compact ? 8 : 16);
+    const soundX = rightEdge - 18, pauseX = soundX - 42, btnY = 32;
+    this.pauseButton?.setPosition(pauseX, btnY).setSize(36, 36);
+    this.soundButton?.setPosition(soundX, btnY).setSize(36, 36);
     this.drawButtonIcons(pauseX, btnY, soundX, btnY, this.state.muted);
+    const bestX = pauseX - 22;
+    this.bestCaption?.setPosition(bestX, 11).setVisible(!narrow);
+    this.bestText?.setPosition(bestX, 27).setVisible(!narrow);
+    this.sectorText?.setPosition(bestX, 44).setVisible(!narrow);
+    this.scrapText?.setPosition(bestX, 60).setVisible(!narrow);
 
-    const bestX = pauseX - 30;
-    this.bestCaption?.setPosition(bestX, 28).setVisible(!narrow);
-    this.bestText?.setPosition(bestX, 53).setVisible(!narrow);
-
-    // Center module: strictly 2 non-overlapping rows
-    this.portText?.setPosition(centerX, 20).setFontSize(compact ? 13 : 14);
-
-    // Row 2 telemetry texts
-    const telemY = 62;
-    const badgeStep = narrow ? Math.min(106, centerW * 0.33) : Math.min(150, centerW * 0.32);
-    this.loadText?.setPosition(centerX - badgeStep, telemY).setFontSize(13);
-    this.tiltText?.setPosition(centerX, telemY).setFontSize(13);
-    this.speedText?.setPosition(centerX + badgeStep, telemY).setFontSize(13);
-
-    // Bottom smash/weld button cleanly above the 52px ad rail
+    // Bottom smash/weld button above minimal 48px ad safe rail
     const btnScale = Math.min(1, (width - 24) / 320);
-    this.smashButton?.setPosition(width / 2, height - 80).setScale(btnScale);
+    this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - 32).setScale(btnScale);
     this.updateButton(true);
     this.updateCooldown();
     this.drawPortAndTelemetryBars();
@@ -312,15 +305,18 @@ export class UiScene extends Phaser.Scene {
     this.state = state;
     this.scoreText.setText(formatCommaPadded(state.score));
     this.bestText.setText(formatCommaPadded(state.best));
-    this.comboText.setText(`COMBO x${state.combo}`);
-    this.nextPreview.setTexture(`block-${state.nextColor}`);
+    const streak = state.streak ?? 1;
+    this.comboText.setText(`x${streak}`).setVisible(streak > 1).setPosition(this.scoreText.x + this.scoreText.width + 8, this.comboText.y);
+    this.nextPreview.setTexture(state.nextColor === GOLD_FLUX_COLOR ? 'block-gold' : `block-${state.nextColor}`);
+    this.sectorText.setText(`${state.sectorId} · ${state.sector}`.toUpperCase());
+    this.scrapText.setText(`SCRAP ${state.scrap ?? 0}`);
 
     const portNo = Math.max(1, Math.round(state.nextPort / PORT_INTERVAL));
     const progress = Phaser.Math.Clamp(state.portProgress, 0, 1);
     const portDistance = Math.min(PORT_INTERVAL, Math.max(0, Math.round(progress * PORT_INTERVAL)));
     const remainingToPort = Math.max(0, state.nextPort - state.distance);
     const nearPort = state.started && (remainingToPort <= PORT_AHEAD_ALERT_METERS || progress >= 0.76);
-    this.portText.setText(`PORT ${portNo} · ${portDistance} / ${PORT_INTERVAL}m`).setColor(nearPort ? '#7DF9FF' : '#E2E8F0');
+    this.portText.setText(`PORT ${portNo} · ${portDistance}/${PORT_INTERVAL}m`).setColor(nearPort ? '#7DF9FF' : '#E2E8F0');
 
     if (nearPort !== this.portNearPulse) {
       this.portNearPulse = nearPort;
@@ -347,14 +343,15 @@ export class UiScene extends Phaser.Scene {
 
     const boosting = state.boostRatio > 0.01;
     if (boosting) {
-      this.speedText.setText(`BOOST ${state.boostMultiplier.toFixed(1)}x`).setColor('#FFE066');
+      this.speedText.setText(`BOOST ${state.boostMultiplier.toFixed(1)}x`).setColor('#FFB800');
     } else {
-      this.speedText.setText(`SPEED ${Math.round(state.speed)} KT`).setColor('#E2E8F0');
+      this.speedText.setText(`${Math.round(state.speed)} KT`).setColor('#E2E8F0');
     }
 
     if (this.lastMutedRendered !== state.muted) {
-      const rightEdge = this.width - (this.width < 520 ? 10 : 22);
-      this.drawButtonIcons(rightEdge - 68, 46, rightEdge - 20, 46, state.muted);
+      const rightEdge = this.width - (this.width < 520 ? 8 : 16);
+      const soundX = rightEdge - 18;
+      this.drawButtonIcons(soundX - 42, 32, soundX, 32, state.muted);
     }
 
     this.drawPortAndTelemetryBars(nearPort);
@@ -365,79 +362,44 @@ export class UiScene extends Phaser.Scene {
   private drawPortAndTelemetryBars(nearPort = false): void {
     const narrow = this.lastLayoutNarrow;
     const centerX = this.width / 2;
-    const centerW = narrow ? Math.min(340, this.width * 0.44) : Math.min(476, Math.max(380, this.width * 0.37));
+    const centerW = narrow ? Math.min(300, this.width * 0.42) : Math.min(440, Math.max(340, this.width * 0.36));
 
-    // Row 1 Progress Bar at y = 40, height = 10px
-    const barW = Math.min(narrow ? 210 : 388, centerW - 24);
+    // Thin 6px progress bar
+    const barW = Math.min(narrow ? 190 : 330, centerW - 16);
     const barX = centerX - barW / 2;
-    const barY = 35;
-    const barH = 10;
+    const barY = 25;
+    const barH = 6;
     const progress = Phaser.Math.Clamp(this.state.portProgress, 0, 1);
 
     this.portBarGraphics.clear();
-    this.portBarGraphics.fillStyle(0x0B1220, 1).fillRoundedRect(barX, barY, barW, barH, 5);
-    this.portBarGraphics.lineStyle(1, nearPort ? 0x38BDF8 : 0x334155, 1).strokeRoundedRect(barX, barY, barW, barH, 5);
-    const fillW = Math.max(progress > 0 ? 8 : 0, barW * progress);
+    this.portBarGraphics.fillStyle(0x0B1220, 0.95).fillRoundedRect(barX, barY, barW, barH, 3);
+    this.portBarGraphics.lineStyle(1, nearPort ? 0x38BDF8 : 0x334155, 0.9).strokeRoundedRect(barX, barY, barW, barH, 3);
+    const fillW = Math.max(progress > 0 ? 4 : 0, barW * progress);
     if (fillW > 0) {
-      const fillColor = nearPort ? (progress >= 0.9 ? 0xFFE066 : 0x38BDF8) : GOLD;
-      this.portBarGraphics.fillStyle(0x0EA5E9, 0.9).fillRoundedRect(barX + 1, barY + 1, Math.max(6, fillW - 2), barH - 2, 4);
-      if (fillW > 12) {
-        this.portBarGraphics.fillStyle(fillColor, 0.95).fillRoundedRect(barX + fillW * 0.35, barY + 1, Math.max(4, fillW * 0.65 - 1), barH - 2, 4);
-      }
-      this.portBarGraphics.fillStyle(0xFFFBEB, 1).fillCircle(barX + fillW - 3, barY + barH / 2, 3.5);
+      this.portBarGraphics.fillStyle(nearPort ? 0xFBBF24 : 0x38BDF8, 0.95).fillRoundedRect(barX + 1, barY + 1, Math.max(4, fillW - 2), barH - 2, 2);
     }
 
-    // Row 2 Telemetry Pills & Micro-bars at y = 68
+    // 3 quota pips, gold when filled
+    this.quotaGraphics.clear();
+    const pips = Phaser.Math.Clamp(this.state.quotaPips ?? 0, 0, 3);
+    for (let i = 0; i < 3; i += 1) {
+      const cx = centerX + (i - 1) * 16, cy = 41;
+      const filled = i < pips;
+      this.quotaGraphics.fillStyle(filled ? 0xFFD166 : 0x1E293B, filled ? 1 : 0.9);
+      this.quotaGraphics.lineStyle(1, filled ? 0xFFFBEB : 0x475569, 0.95);
+      this.quotaGraphics.beginPath();
+      this.quotaGraphics.moveTo(cx, cy - 5); this.quotaGraphics.lineTo(cx + 5, cy);
+      this.quotaGraphics.lineTo(cx, cy + 5); this.quotaGraphics.lineTo(cx - 5, cy);
+      this.quotaGraphics.closePath(); this.quotaGraphics.fillPath(); this.quotaGraphics.strokePath();
+    }
+
+    // Inline BOOST bar when surging (under the speed readout)
     this.telemGraphics.clear();
-    const badgeStep = narrow ? Math.min(106, centerW * 0.33) : Math.min(150, centerW * 0.32);
-    const pillW = narrow ? Math.max(88, badgeStep - 6) : 138;
-    const pillH = 31;
-    const pillTop = 53;
-    const microW = pillW - 18;
-    const microY = 76;
-
-    // 1. LOAD pill
-    const loadX = centerX - badgeStep;
-    const load = Phaser.Math.Clamp(this.state.loadRatio, 0, 1);
-    const loadBarColor = load >= 0.78 ? 0xFB7185 : load >= 0.45 ? 0xFBBF24 : CYAN;
-    this.drawTelemetryPill(loadX, pillTop, pillW, pillH, load >= 0.78 ? 0xFB7185 : 0x334155, microW, microY, load, loadBarColor);
-
-    // 2. TILT pill
-    const tiltX = centerX;
-    const degrees = Math.abs(Phaser.Math.RadToDeg(this.state.angle));
-    const tiltRatio = Phaser.Math.Clamp(degrees / 30, 0, 1);
-    const tiltBarColor = degrees >= 23 ? 0xFB7185 : degrees >= 14 ? 0xFBBF24 : CYAN;
-    this.drawTelemetryPill(tiltX, pillTop, pillW, pillH, degrees >= 23 ? 0xFB7185 : 0x334155, microW, microY, tiltRatio, tiltBarColor);
-
-    // 3. SPEED / BOOST pill
-    const speedX = centerX + badgeStep;
-    const boosting = this.state.boostRatio > 0.01;
-    const speedRatio = boosting ? Phaser.Math.Clamp(this.state.boostRatio, 0, 1) : Phaser.Math.Clamp((this.state.speed - 90) / 260, 0.15, 1);
-    const speedBorder = boosting ? 0xF59E0B : 0x334155;
-    const speedFill = boosting ? (this.state.boostRatio > 0.45 ? 0xFFE066 : 0x38BDF8) : 0x64748B;
-    this.drawTelemetryPill(speedX, pillTop, pillW, pillH, speedBorder, microW, microY, speedRatio, speedFill, boosting);
-  }
-
-  private drawTelemetryPill(
-    cx: number,
-    top: number,
-    w: number,
-    h: number,
-    borderColor: number,
-    microW: number,
-    microY: number,
-    ratio: number,
-    fillColor: number,
-    highlight = false,
-  ): void {
-    const x = cx - w / 2;
-    this.telemGraphics.fillStyle(highlight ? 0x1E293B : 0x0E1626, 0.96).fillRoundedRect(x, top, w, h, 6);
-    this.telemGraphics.lineStyle(highlight ? 1.5 : 1, borderColor, highlight ? 0.95 : 0.85).strokeRoundedRect(x, top, w, h, 6);
-    const barX = cx - microW / 2;
-    this.telemGraphics.fillStyle(0x1E293B, 1).fillRoundedRect(barX, microY, microW, 4, 2);
-    const fw = Math.max(ratio > 0 ? 4 : 0, microW * Phaser.Math.Clamp(ratio, 0, 1));
-    if (fw > 0) {
-      this.telemGraphics.fillStyle(fillColor, 1).fillRoundedRect(barX, microY, fw, 4, 2);
+    if ((this.state.boostRatio ?? 0) > 0.01) {
+      const badgeStep = narrow ? Math.min(88, centerW * 0.32) : Math.min(130, centerW * 0.31);
+      const boostW = 56, boostX = centerX + badgeStep - boostW / 2, boostY = 65;
+      this.telemGraphics.fillStyle(0x111722, 0.9).fillRoundedRect(boostX, boostY, boostW, 3, 1.5);
+      this.telemGraphics.fillStyle(0xF59E0B, 1).fillRoundedRect(boostX, boostY, Math.max(2, boostW * Phaser.Math.Clamp(this.state.boostRatio, 0, 1)), 3, 1.5);
     }
   }
 
@@ -556,7 +518,52 @@ export class UiScene extends Phaser.Scene {
         fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold',
       }).setOrigin(0, 0.5));
     });
+    const prog = this.readHullProgress();
+    this.overlay.add(this.add.text(cx, cy + 36, `SCRAP ${prog.scrap}`, { fontFamily: UI_FONT, fontSize: '11px', color: '#FCD34D', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5));
+    this.addHullSelector(this.overlay, cx, cy + 66, cardW - 40);
     this.addAction(this.overlay, cy + cardH * 0.34, 'PLAY  [SPACE / TAP]', () => this.scene.get('GameScene').events.emit('play'), cardW - 60, 54, true);
+  }
+
+  private readHullProgress(): { scrap: number; unlocked: string[]; selected: string } {
+    try {
+      const scrap = Math.max(0, Number(globalThis.localStorage?.getItem(STORAGE_SCRAP_KEY) ?? 0) || 0);
+      const raw = JSON.parse(globalThis.localStorage?.getItem(STORAGE_HULLS_KEY) ?? '["standard"]') as unknown;
+      const unlocked = Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : ['standard'];
+      if (!unlocked.includes('standard')) unlocked.unshift('standard');
+      const selected = String(globalThis.localStorage?.getItem(STORAGE_SELECTED_HULL_KEY) ?? 'standard');
+      return { scrap, unlocked, selected };
+    } catch { return { scrap: 0, unlocked: ['standard'], selected: 'standard' }; }
+  }
+
+  private addHullSelector(parent: Phaser.GameObjects.Container, cx: number, y: number, width: number): void {
+    const prog = this.readHullProgress();
+    const gap = 8, bw = Math.min(156, (width - gap * 2) / 3), bh = 42;
+    HULLS.forEach((hull, index) => {
+      const x = cx + (index - 1) * (bw + gap);
+      const unlocked = prog.unlocked.includes(hull.id);
+      const selected = prog.selected === hull.id;
+      const affordable = prog.scrap >= hull.cost;
+      const bg = this.add.rectangle(x, y, bw, bh, selected ? 0x2F2412 : 0x0F172A, 1)
+        .setStrokeStyle(1.5, selected ? 0xFCD34D : unlocked ? 0x475569 : affordable ? 0x38BDF8 : 0x334155, 1)
+        .setInteractive({ useHandCursor: unlocked || affordable });
+      bg.on('pointerdown', () => {
+        let next = this.readHullProgress();
+        if (unlocked || next.scrap >= hull.cost) {
+          if (!unlocked) next = { ...next, scrap: next.scrap - hull.cost, unlocked: [...next.unlocked, hull.id] };
+          try {
+            globalThis.localStorage?.setItem(STORAGE_HULLS_KEY, JSON.stringify(next.unlocked));
+            globalThis.localStorage?.setItem(STORAGE_SELECTED_HULL_KEY, hull.id);
+            globalThis.localStorage?.setItem(STORAGE_SCRAP_KEY, String(next.scrap));
+          } catch { /* storage may be unavailable */ }
+          this.scene.get('GameScene').events.emit('selectHull');
+          this.refreshOverlay();
+        }
+      });
+      const title = this.add.text(x, y - 8, hull.name, { fontFamily: UI_FONT, fontSize: '10px', color: selected ? '#FFE7A3' : '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
+      const subText = selected ? 'ACTIVE' : unlocked ? 'OWNED' : `${hull.cost} SCRAP`;
+      const sub = this.add.text(x, y + 9, subText, { fontFamily: UI_FONT, fontSize: '9px', color: selected ? '#FCD34D' : unlocked ? '#94A3B8' : affordable ? '#7DD3FC' : '#64748B', fontStyle: 'bold' }).setOrigin(0.5);
+      parent.add([bg, title, sub]);
+    });
   }
 
   private showPause(): void {
@@ -595,7 +602,7 @@ export class UiScene extends Phaser.Scene {
     this.clearOverlay();
     this.overlayMode = 'gameover';
     this.overlay = this.add.container(0, 0).setDepth(80);
-    const cx = this.width / 2, cy = this.height / 2, cardW = Math.min(500, this.width - 28), cardH = Math.min(470, this.height - 24);
+    const cx = this.width / 2, cy = this.height / 2, cardW = Math.min(500, this.width - 28), cardH = Math.min(540, this.height - 16);
     this.overlay.add(this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.78).setInteractive());
     this.panel(this.overlay, cx, cy, cardW, cardH, reason === 'capsized' ? 0xFB7185 : GOLD);
     const reasonText: Record<FailureReason, string> = { capsized: 'CAPSIZED!', overload: 'SUNK BY OVERLOAD!', stack: 'STACK OVERFLOW!' };
@@ -607,16 +614,23 @@ export class UiScene extends Phaser.Scene {
         fontFamily: UI_FONT, fontSize: '13px', color: '#FFE7A3', fontStyle: 'bold', backgroundColor: '#573B12', padding: { x: 10, y: 5 },
       }).setOrigin(0.5));
     }
-    const statsY = cy - 46, statW = Math.min(185, cardW * 0.39);
+    const statsY = cy - 66, statW = Math.min(185, cardW * 0.39);
     for (const [x, title, value] of [[cx - cardW * 0.22, 'FINAL SCORE', Math.floor(score).toLocaleString('en-US')], [cx + cardW * 0.22, 'DISTANCE', `${Math.floor(distance)} m`]] as const) {
       const card = this.add.rectangle(x, statsY, statW, 76, STEEL_CARD, 1).setStrokeStyle(1, BEVEL);
       this.overlay.add(card);
       this.overlay.add(this.add.text(x, statsY - 17, title, { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold' }).setOrigin(0.5));
       this.overlay.add(this.add.text(x, statsY + 11, value, { fontFamily: NUM_FONT, fontSize: this.width < 500 ? '18px' : '22px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(0.5));
     }
-    this.overlay.add(this.add.text(cx, statsY + 55, `BEST  ${Math.floor(best).toLocaleString('en-US')}`, { fontFamily: NUM_FONT, fontSize: '14px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(0.5));
-    this.addAction(this.overlay, cy + cardH * 0.23, 'PLAY AGAIN  [SPACE / TAP]', () => this.scene.get('GameScene').events.emit('retry'), cardW - 52, 54, true);
-    this.addAction(this.overlay, cy + cardH * 0.36, doubled ? 'SCORE DOUBLED' : '2X SCORE BONUS · WATCH AD', () => { if (!doubled) this.scene.get('GameScene').events.emit('doubleScore'); }, cardW - 52, 42);
+    this.overlay.add(this.add.text(cx, statsY + 55, `BEST  ${Math.floor(best).toLocaleString('en-US')}   ·   SCRAP  ${this.readHullProgress().scrap}`, { fontFamily: NUM_FONT, fontSize: '13px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(0.5));
+    this.addHullSelector(this.overlay, cx, cy + 26, cardW - 40);
+    const goals = ['REACH 500m', 'SCORE 5,000', 'STREAK x2'];
+    this.overlay.add(this.add.text(cx, cy + 63, 'QUICK RUN GOALS  ·  +75 SCRAP EACH', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5));
+    goals.forEach((goal, index) => {
+      const gx = cx + (index - 1) * Math.min(150, (cardW - 60) / 3);
+      this.overlay!.add(this.add.text(gx, cy + 80, `◇ ${goal}  +75`, { fontFamily: UI_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(0.5));
+    });
+    this.addAction(this.overlay, cy + 118, 'PLAY AGAIN  [SPACE / TAP]', () => this.scene.get('GameScene').events.emit('retry'), cardW - 52, 48, true);
+    this.addAction(this.overlay, cy + 170, doubled ? '2X SCRAP & SCORE CLAIMED' : '2X SCRAP & SCORE · WATCH AD', () => { if (!doubled) this.scene.get('GameScene').events.emit('doubleScore'); }, cardW - 52, 40);
   }
 
   private refreshOverlay(): void {

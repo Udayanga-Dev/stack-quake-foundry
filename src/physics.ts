@@ -1,6 +1,6 @@
 import { BLOCK_ROW_STEP, CELL_SIZE, GRID_COLUMNS, GRID_ROWS, PHYSICS, TIP_ANGLE } from './config';
 
-export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; }
+export interface Block { col: number; row: number; color: string; colorIndex: number; mass: number; welded?: boolean; wildcard?: boolean; tier?: number; }
 export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; tiltAssistSeconds?: number; }
 export interface CruiseState { distanceMeters: number; speed: number; }
 export interface BoatSurgeState { offset: number; velocity: number; }
@@ -20,14 +20,17 @@ export function fixedPierBottomY(baseLavaSurfaceY: number, bedDepth = 120): numb
 export function isValidCell(col: number, row: number): boolean { return col >= 0 && col < GRID_COLUMNS && row >= 0 && row < GRID_ROWS; }
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
-export function dropWouldMatch(blocks: readonly Block[], col: number, colorIndex: number): boolean {
+export function colorsMatch(a: Block, b: Block): boolean {
+  return a.wildcard === true || b.wildcard === true || a.colorIndex === b.colorIndex;
+}
+export function dropWouldMatch(blocks: readonly Block[], col: number, colorIndex: number, wildcard = false): boolean {
   const row = columnHeight(blocks, col);
   return [[col - 1, row], [col + 1, row], [col, row - 1]].some(([neighborCol, neighborRow]) =>
-    blocks.some((block) => block.col === neighborCol && block.row === neighborRow && block.colorIndex === colorIndex),
+    blocks.some((block) => block.col === neighborCol && block.row === neighborRow && (wildcard || block.wildcard === true || block.colorIndex === colorIndex)),
   );
 }
 export function isForgedIngot(block: Block): boolean { return block.welded === true; }
-export function hullLoadRatio(blocks: readonly Block[], criticalMass = PHYSICS.criticalHullMass): number {
+export function hullLoadRatio(blocks: readonly Block[], criticalMass: number = PHYSICS.criticalHullMass): number {
   return clampRatio(blocks.reduce((sum, block) => sum + block.mass, 0) / criticalMass, 0, 1);
 }
 function clampRatio(value: number, min: number, max: number): number { return Math.min(max, Math.max(min, value)); }
@@ -66,7 +69,7 @@ export function computePlaningPitch(envelope: number, planingDeg = -1.8): number
   return (planingDeg * Math.PI / 180) * clampRatio(envelope, 0, 1);
 }
 
-export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {
+export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy: number = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {
   // Spread cargo load through the buoyant hull; edge stacks still build a clear, gradual lean.
   const torque = blocks.reduce((sum, block) => sum + block.mass * (block.col - 3.5) * PHYSICS.gravity * 0.58, 0);
   const waveBob = Math.sin(time * 1.35) * 0.01047;
@@ -133,7 +136,7 @@ export function findWeldClusters(blocks: readonly Block[]): Block[][] {
     while (queue.length) {
       const current = queue.pop()!;
       for (const candidate of [...unseen]) {
-        if (candidate.colorIndex === current.colorIndex && Math.abs(candidate.col - current.col) + Math.abs(candidate.row - current.row) === 1) {
+        if (colorsMatch(candidate, current) && Math.abs(candidate.col - current.col) + Math.abs(candidate.row - current.row) === 1) {
           unseen.delete(candidate); queue.push(candidate); cluster.push(candidate);
         }
       }
@@ -151,8 +154,12 @@ export function weldBlocks(blocks: Block[], pull: number = PHYSICS.centerPull): 
       const anchor = cluster.reduce((lowest, block) => block.row < lowest.row || (block.row === lowest.row && Math.abs(block.col - 3.5) < Math.abs(lowest.col - 3.5)) ? block : lowest);
       const totalMass = cluster.reduce((sum, block) => sum + block.mass, 0);
       cluster.slice(1).forEach((block) => { const index = blocks.indexOf(block); if (index >= 0) blocks.splice(index, 1); });
-      anchor.mass = totalMass * PHYSICS.ingotMass;
+      const tier = cluster.length >= 4 ? 3 : cluster.length === 3 ? 2 : 1;
+      const massScale = tier === 3 ? 0.45 : tier === 2 ? 0.55 : 0.6;
+      anchor.mass = totalMass * massScale;
+      anchor.tier = tier;
       anchor.welded = true;
+      anchor.wildcard = false;
     }
   }
   settleBlocks(blocks);
