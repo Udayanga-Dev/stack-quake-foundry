@@ -93,6 +93,7 @@ export const BOAT_WAVE_SURGE_PX = 12;
 export const BOAT_PLANING_PITCH_DEG = -1.8;
 export const BOOST_CAMERA_ZOOM = 0.965;
 export const BOOST_SPEED_MULTIPLIER = 1.7;
+export const MAX_BOOST_MULTIPLIER = 2.0;
 export const HUD_HEIGHT = 76;
 export const AD_RAIL_HEIGHT = 48;
 export const GOLD_FLUX_COLOR = '#FFC94A';

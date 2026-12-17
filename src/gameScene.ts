@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_BOOST_MULTIPLIER, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { GOLD_FLUX_COLOR, HULLS, SECTOR_LENGTH, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, type HullId } from './config';
 import { audio } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
@@ -99,7 +99,6 @@ export class GameScene extends Phaser.Scene {
   private gateVisual!: Phaser.GameObjects.Graphics;
   private gateClearanceLabel!: Phaser.GameObjects.Text;
   private bowWakeRibbon!: Phaser.GameObjects.Image;
-  private sternWakeRibbon!: Phaser.GameObjects.Image;
   private thrusterFlameOuter!: Phaser.GameObjects.Image;
   private thrusterFlameInner!: Phaser.GameObjects.Image;
   private thrusterEmbers: Array<{ sprite: Phaser.GameObjects.Image; age: number; life: number; vx: number; vy: number }> = [];
@@ -275,7 +274,7 @@ export class GameScene extends Phaser.Scene {
     this.lavaGlowTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-glow').setOrigin(0).setDepth(1.9).setBlendMode(Phaser.BlendModes.ADD);
     this.lavaTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-river').setOrigin(0).setDepth(2);
     this.waterlineReflection = this.add.image(BARGE_CENTER_X, LAYOUT.lavaY + 10, 'waterline-reflection').setDepth(2.2).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.2);
-    this.lavaFront = this.add.tileSprite(-128, LAYOUT.lavaY - 12, GAME_WIDTH + 256, 48, 'lava-surface').setOrigin(0).setDepth(4);
+    this.lavaFront = this.add.tileSprite(-128, LAYOUT.lavaY - 12, GAME_WIDTH + 256, 48, 'lava-surface').setOrigin(0).setDepth(2.8);
     this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
     this.bargeHull = this.add.image(0, 0, 'barge-hull').setDisplaySize(LAYOUT.bargeWidth, LAYOUT.bargeHeight);
     this.loadBeacon = this.add.image(0, 0, 'warning-beacon').setDisplaySize(28, 28).setBlendMode(Phaser.BlendModes.ADD).setDepth(5).setVisible(false);
@@ -308,43 +307,6 @@ export class GameScene extends Phaser.Scene {
         ctx.fillRect(px, py, 5 - (i % 3), 2);
       }
     });
-    this.bakeCanvasTexture('stern-wake-ribbon', 180, 44, (ctx) => {
-      const grad = ctx.createLinearGradient(0, 22, 180, 22);
-      grad.addColorStop(0, 'rgba(255,90,0,0)');
-      grad.addColorStop(0.55, 'rgba(255,135,28,0.42)');
-      grad.addColorStop(1, 'rgba(255,232,140,0.82)');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(0, 14);
-      ctx.lineTo(176, 8);
-      ctx.lineTo(176, 36);
-      ctx.lineTo(0, 30);
-      ctx.closePath();
-      ctx.fill();
-      const highlight = ctx.createLinearGradient(36, 0, 176, 0);
-      highlight.addColorStop(0, 'rgba(255,244,184,0)');
-      highlight.addColorStop(0.45, 'rgba(255,244,184,0.45)');
-      highlight.addColorStop(1, 'rgba(255,244,184,0.65)');
-      ctx.fillStyle = highlight;
-      ctx.fillRect(36, 19, 140, 5);
-      ctx.globalCompositeOperation = 'destination-in';
-      const fadeLeft = ctx.createLinearGradient(0, 0, 180, 0);
-      fadeLeft.addColorStop(0, 'rgba(0,0,0,0)');
-      fadeLeft.addColorStop(0.3, 'rgba(0,0,0,0.82)');
-      fadeLeft.addColorStop(0.58, 'rgba(0,0,0,1)');
-      fadeLeft.addColorStop(1, 'rgba(0,0,0,1)');
-      ctx.fillStyle = fadeLeft;
-      ctx.fillRect(0, 0, 180, 44);
-      const fadeVertical = ctx.createLinearGradient(0, 0, 0, 44);
-      fadeVertical.addColorStop(0, 'rgba(0,0,0,0)');
-      fadeVertical.addColorStop(0.24, 'rgba(0,0,0,0.92)');
-      fadeVertical.addColorStop(0.5, 'rgba(0,0,0,1)');
-      fadeVertical.addColorStop(0.76, 'rgba(0,0,0,0.92)');
-      fadeVertical.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = fadeVertical;
-      ctx.fillRect(0, 0, 180, 44);
-      ctx.globalCompositeOperation = 'source-over';
-    });
     this.bakeCanvasTexture('smoke-puff', 32, 32, (ctx) => {
       const g = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
       g.addColorStop(0, 'rgba(30,41,59,0.72)');
@@ -356,20 +318,30 @@ export class GameScene extends Phaser.Scene {
     this.bakeCanvasTexture('thruster-flame', 160, 64, (ctx) => {
       const canvasW = ctx.canvas.width, canvasH = ctx.canvas.height;
       const image = ctx.createImageData(canvasW, canvasH);
+      const mouthU = 0.9;
+      const maxHalf = 0.86;
       for (let py = 0; py < canvasH; py += 1) {
         const v = ((py + 0.5) / canvasH) * 2 - 1;
         for (let px = 0; px < canvasW; px += 1) {
+          if (px === 0 || py === 0 || px === canvasW - 1 || py === canvasH - 1) continue;
           const u = (px + 0.5) / canvasW;
-          const halfHeight = 0.94 * Math.pow(Math.sin(Math.min(1, u * 1.06) * Math.PI / 2), 0.78);
+          let halfHeight = 0;
+          if (u < mouthU) {
+            halfHeight = maxHalf * Math.pow(Math.sin((u / mouthU) * Math.PI / 2), 0.7);
+          } else {
+            const capT = (u - mouthU) / (1 - mouthU);
+            halfHeight = maxHalf * Math.sqrt(Math.max(0, 1 - capT * capT));
+          }
           if (halfHeight <= 0.001) continue;
           const d = Math.abs(v) / halfHeight;
           if (d >= 1) continue;
           const edge = 1 - d;
           const verticalAlpha = edge * edge * (3 - 2 * edge);
-          const tipAlpha = Math.pow(Math.min(1, u * 4.5), 1.25);
-          const alpha = verticalAlpha * tipAlpha;
-          if (alpha <= 0.002) continue;
-          const hot = Phaser.Math.Clamp((u - 0.12) / 0.78, 0, 1);
+          const tipAlpha = Math.pow(Math.min(1, u * 5), 1.2);
+          const mouthAlpha = u > mouthU ? Math.pow(Math.max(0, 1 - (u - mouthU) / (1 - mouthU)), 1.4) : 1;
+          const alpha = verticalAlpha * tipAlpha * mouthAlpha;
+          if (alpha <= 0.01) continue;
+          const hot = Phaser.Math.Clamp((u - 0.08) / 0.72, 0, 1);
           const index = (py * canvasW + px) * 4;
           image.data[index] = 255;
           image.data[index + 1] = Math.round(183 + 64 * hot);
@@ -397,17 +369,16 @@ export class GameScene extends Phaser.Scene {
       ctx.globalCompositeOperation = 'source-over';
     });
     const flameDepth = 2.6;
-    this.thrusterFlameOuter = this.add.image(-1000, -1000, 'thruster-flame').setOrigin(1, 0.5).setDepth(flameDepth).setBlendMode(Phaser.BlendModes.ADD).setTint(0xFF6B00).setVisible(false);
-    this.thrusterFlameInner = this.add.image(-1000, -1000, 'thruster-flame').setOrigin(1, 0.5).setDepth(flameDepth + 0.02).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
-    this.thrusterEmbers = Array.from({ length: 12 }, () => ({
+    this.thrusterFlameOuter = this.add.image(-1000, -1000, 'thruster-flame').setOrigin(0.9, 0.5).setDepth(flameDepth).setBlendMode(Phaser.BlendModes.ADD).setTint(0xFF6B00).setVisible(false);
+    this.thrusterFlameInner = this.add.image(-1000, -1000, 'thruster-flame').setOrigin(0.9, 0.5).setDepth(flameDepth + 0.02).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+    this.thrusterEmbers = Array.from({ length: 10 }, () => ({
       sprite: this.add.image(-1000, -1000, 'thruster-ember').setOrigin(0.5, 0.5).setDepth(flameDepth - 0.05).setBlendMode(Phaser.BlendModes.ADD).setVisible(false),
       age: 1, life: 0.24, vx: 0, vy: 0,
     }));
-    this.sternWakeRibbon = this.add.image(-LAYOUT.bargeWidth * 0.52, 30, 'stern-wake-ribbon').setOrigin(1, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.55);
     this.bowWakeRibbon = this.add.image(LAYOUT.bargeWidth * 0.36, 24, 'bow-wake-ribbon').setOrigin(0.5, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.8);
     this.hullDynamicGraphics = this.add.graphics();
     this.bowWakeRibbon.setVisible(false).setAlpha(0);
-    this.bargeVisual.add([this.sternWakeRibbon, this.bargeHull, this.hullDynamicGraphics]);
+    this.bargeVisual.add([this.bargeHull, this.hullDynamicGraphics]);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
     this.aimGraphics = this.add.graphics().setDepth(8);
@@ -2342,7 +2313,7 @@ export class GameScene extends Phaser.Scene {
     this.planingPitch = computePlaningPitch(this.speedBoost.envelope, BOAT_PLANING_PITCH_DEG);
     const targetZoom = 1 - (1 - BOOST_CAMERA_ZOOM) * this.speedBoost.envelope;
     this.cameras.main.setZoom(targetZoom);
-    this.currentBoostMultiplier = (overdrive ? 2 : 1) * (surge ? BOOST_SPEED_MULTIPLIER : 1);
+    this.currentBoostMultiplier = Math.min(MAX_BOOST_MULTIPLIER, (overdrive ? 2 : 1) * (surge ? BOOST_SPEED_MULTIPLIER : 1));
 
     if (this.started) {
       const nextSector = this.sectorFor(this.distanceMeters);
@@ -2445,12 +2416,7 @@ export class GameScene extends Phaser.Scene {
     const activeBoostRatio = boostRatio(this.speedBoost);
     const speedFactor = Phaser.Math.Clamp((this.cruiseSpeed - 90) / 220, 0.15, 1.35);
 
-    // Animated stern & bow molten wake ribbons hugging the waterline
     this.bowWakeRibbon.setVisible(false).setAlpha(0);
-    this.sternWakeRibbon
-      .setPosition(-286, 28)
-      .setScale(0.8 + speedFactor * 0.35 + boostEnv * 0.95, 0.78 + boostEnv * 0.58)
-      .setAlpha(0.4 + speedFactor * 0.2 + boostEnv * 0.4);
 
     // Feathered stern thruster plume anchored at the riveted nozzle exit, behind hull & foreground lava
     const visualBoost = Phaser.Math.Clamp(boostEnv, 0, 1);
@@ -2462,9 +2428,9 @@ export class GameScene extends Phaser.Scene {
       const nozzle = this.worldPosition(-289, 7);
       const dampedTilt = Phaser.Math.Clamp(visualAngle * 0.25, -Math.PI / 30, Math.PI / 30);
       const speedNorm = Phaser.Math.Clamp((speedFactor - 0.15) / 1.2, 0, 1);
-      const cruiseLen = this.started ? Phaser.Math.Linear(57, 64, speedNorm) : 40;
-      const baseLen = Phaser.Math.Clamp((cruiseLen + 52 * visualBoost) * this.worldScale, 39, 114);
-      const outerHeight = Phaser.Math.Clamp((20 + baseLen * 0.16 + visualBoost * 6) * this.worldScale, 22, 44);
+      const cruiseLen = this.started ? Phaser.Math.Linear(54, 60, speedNorm) : 34;
+      const baseLen = Phaser.Math.Clamp((cruiseLen + 52 * visualBoost) * this.worldScale, 34, 104);
+      const outerHeight = 30 * this.worldScale;
       const t = this.visualTime;
       const outerFlickerX = 0.98 + 0.10 * Math.sin(t * 30 + 0.7);
       const outerFlickerY = 0.94 + 0.12 * Math.sin(t * 37);
@@ -2495,14 +2461,14 @@ export class GameScene extends Phaser.Scene {
 
       this.thrusterEmberClock -= dt;
       if (this.thrusterEmberClock <= 0) {
-        this.thrusterEmberClock = 0.03 - visualBoost * 0.01;
+        this.thrusterEmberClock = 0.034 - visualBoost * 0.008;
         const ember = this.thrusterEmbers.find((entry) => entry.age >= entry.life);
         if (ember) {
           const backAngle = Math.PI + dampedTilt;
           const spread = outerHeight * 0.5;
           const lateral = (Math.random() - 0.5) * spread;
           const dirX = Math.cos(backAngle), dirY = Math.sin(backAngle);
-          const speed = (170 + Math.random() * 130) * (1 + visualBoost * 0.55);
+          const speed = (120 + Math.random() * 90) * (1 + visualBoost * 0.45);
           const jitter = (Math.random() - 0.5) * 0.3;
           ember.sprite
             .setVisible(true)
@@ -2510,7 +2476,7 @@ export class GameScene extends Phaser.Scene {
             .setRotation(backAngle + jitter)
             .setTint(Math.random() < 0.5 ? 0xFFE066 : 0xFF8A1E);
           ember.age = 0;
-          ember.life = 0.18 + Math.random() * 0.14;
+          ember.life = 0.16 + Math.random() * 0.12;
           ember.vx = Math.cos(backAngle + jitter) * speed;
           ember.vy = Math.sin(backAngle + jitter) * speed;
         }
@@ -2523,12 +2489,12 @@ export class GameScene extends Phaser.Scene {
         const x = ember.sprite.x + ember.vx * dt;
         const y = ember.sprite.y + ember.vy * dt;
         const behind = (x - nozzle.x) * nozzleDirX + (y - nozzle.y) * nozzleDirY;
-        if (behind > 140) { ember.age = ember.life; ember.sprite.setVisible(false); continue; }
+        if (behind > 120) { ember.age = ember.life; ember.sprite.setVisible(false); continue; }
         const remaining = 1 - ember.age / ember.life;
         ember.sprite
           .setPosition(x, y)
           .setAlpha(Math.pow(remaining, 1.4) * (0.6 + visualBoost * 0.35))
-          .setScale(0.35 + remaining * 0.45, 0.3 + remaining * 0.4);
+          .setScale(0.16 + remaining * 0.24, 0.18 + remaining * 0.26);
       }
     }
 
