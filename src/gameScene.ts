@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LONG_LEG_FRACTIONS, BRIDGE_LONG_LEG_MIN, BRIDGE_LONG_LEG_PORT_CLEARANCE, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, CELL_SIZE, COLORS, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRAND_SMELTER_SCORE_MULT, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_BOOST_MULTIPLIER, MAX_STACK_ROWS, MUTATOR_FX, MUTATORS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PERKS, PERK_MAX_STACK, PHYSICS, PORT_AHEAD_ALERT_METERS, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
-import { GOLD_FLUX_COLOR, HULLS, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, ZONE_LOOP_LENGTH, ZONE_SCRAP_LOOP_BONUS, GRAND_SMELTER_SCRAP_MULT, isGrandSmelter, legDistance, portQuota, type HullId, type MutatorId, type PerkId } from './config';
+import { GOLD_FLUX_COLOR, HULLS, PERK_AUTO_COOLANT_LOAD, PERK_AUTO_COOLANT_TILT_DEG, PERK_STRIP_SECONDS, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, ZONE_LOOP_LENGTH, ZONE_SCRAP_LOOP_BONUS, GRAND_SMELTER_SCRAP_MULT, isGrandSmelter, legDistance, portQuota, type HullId, type MutatorId, type PerkId } from './config';
 import { audio, type SmashTier } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, PERK_MULTIPLIERS, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type CruiseState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
@@ -174,7 +174,7 @@ export class GameScene extends Phaser.Scene {
   private mkLoop = 1;
   private mutator: MutatorId = 'standard';
   private mutatorRolledLeg = 0;
-  private grandPerkPending = false;
+  private lastPerkOfferPort = 0;
   private perkStacks: Record<PerkId, number> = { wideKeel: 0, coolantVent: 0, magPull: 0, overdriveAnvil: 0 };
   private perkPickerActive = false;
   private perkChoices: PerkId[] = [];
@@ -241,7 +241,7 @@ export class GameScene extends Phaser.Scene {
     this.nextSwellAt = AMBIENT.swellInterval; this.swellStart = -1; this.swellUntil = 0; this.swellIntensity = 0; this.swellRock = 0; this.swellLift = 0;
     this.portMood = 0; this.boostHazeSwell = 0; this.dangerVignetteLevel = 0;
     this.ambientAudioClock = 0;
-    this.fluxDropCounter = 0; this.nextFluxAt = 10; this.streak = 1; this.sectorIndex = 0; this.mkLoop = 1; this.mutator = 'standard'; this.mutatorRolledLeg = 0; this.grandPerkPending = false; this.gateClearedThisLeg = false; this.bridgeHitsThisLeg = 0;
+    this.fluxDropCounter = 0; this.nextFluxAt = 10; this.streak = 1; this.sectorIndex = 0; this.mkLoop = 1; this.mutator = 'standard'; this.mutatorRolledLeg = 0; this.lastPerkOfferPort = 0; this.gateClearedThisLeg = false; this.bridgeHitsThisLeg = 0;
     this.perkStacks = { wideKeel: 0, coolantVent: 0, magPull: 0, overdriveAnvil: 0 };
     this.perkPickerActive = false; this.perkChoices = []; this.perkPickerTimer = 0; this.hudTimer = 0; this.lastDangerState = false;
     this.cachedClusters = []; this.cachedWeldCount = 0; this.speedLinesActive = false;
@@ -522,7 +522,7 @@ export class GameScene extends Phaser.Scene {
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
     this.events.on('play', () => this.beginRun());
-    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.perkPickerActive && !this.scene.isPaused()) { this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
+    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
     this.events.on('resume', () => { this.scene.resume(); gameplayStart(); audio.setMusicPaused(false); this.scene.get('UiScene')?.events.emit('resumed'); });
     this.events.on('pickPerk', (index: number) => this.pickPerk(index));
     this.events.on('revive', () => void this.revive());
@@ -1550,10 +1550,12 @@ export class GameScene extends Phaser.Scene {
     this.perkPickerActive = false;
     this.perkChoices = [];
     this.perkPickerTimer = 0;
-    this.scene.get('UiScene')?.events.emit('perkPicked');
+    this.scene.get('UiScene')?.events.emit('perkDismissed');
   }
-  private offerGrandSmelterPerks(): void {
-    if (this.perkPickerActive) return;
+  private offerGrandSmelterPerks(portNum: number): void {
+    if (this.lastPerkOfferPort === portNum) return;
+    this.lastPerkOfferPort = portNum;
+    if (this.perkPickerActive) this.autoPickPerk();
     const available = PERKS.filter((perk) => this.perkStacks[perk.id] < PERK_MAX_STACK);
     if (!available.length) return;
     const pool = available.slice();
@@ -1563,20 +1565,31 @@ export class GameScene extends Phaser.Scene {
     }
     this.perkChoices = picks;
     this.perkPickerActive = true;
-    this.perkPickerTimer = 7;
+    this.perkPickerTimer = PERK_STRIP_SECONDS;
     this.scene.get('UiScene')?.events.emit('perkOffer', picks.map((id) => {
       const perk = PERKS.find((entry) => entry.id === id)!;
-      return { id, name: perk.name, desc: perk.desc, stacks: this.perkStacks[id] };
+      return { id, name: perk.name, short: perk.short, desc: perk.desc, stacks: this.perkStacks[id] };
     }));
   }
-  private pickPerk(index: number): void {
+  private autoPickPerk(): void {
+    if (!this.perkPickerActive) return;
+    let index = 0;
+    const coolantIndex = this.perkChoices.indexOf('coolantVent');
+    if (coolantIndex >= 0) {
+      const load = hullLoadRatio(this.blocks, this.criticalMass());
+      const tiltDeg = Math.abs(Phaser.Math.RadToDeg(this.barge.angle));
+      if (load >= PERK_AUTO_COOLANT_LOAD || tiltDeg >= PERK_AUTO_COOLANT_TILT_DEG) index = coolantIndex;
+    }
+    this.pickPerk(index, true);
+  }
+  private pickPerk(index: number, auto = false): void {
     if (!this.perkPickerActive) return;
     const id = this.perkChoices[index] ?? this.perkChoices[0];
     this.perkPickerActive = false;
     this.perkChoices = [];
     this.perkPickerTimer = 0;
-    this.scene.get('UiScene')?.events.emit('perkPicked');
-    if (!id) return;
+    if (!id) { this.scene.get('UiScene')?.events.emit('perkDismissed'); return; }
+    const perk = PERKS.find((entry) => entry.id === id);
     this.perkStacks[id] = Math.min(PERK_MAX_STACK, this.perkStacks[id] + 1);
     if (id === 'coolantVent') {
       const cut = 1 - PERK_MULTIPLIERS.coolantVentLoadCut;
@@ -1588,10 +1601,38 @@ export class GameScene extends Phaser.Scene {
     } else {
       this.applyPerkStats();
     }
-    const perk = PERKS.find((entry) => entry.id === id);
-    this.showRewardPopup(`${perk?.name ?? id}  ·  x${this.perkStacks[id]}`, 0xFFD166);
-    audio.playHullUnlock();
+    this.scene.get('UiScene')?.events.emit('perkPicked', perk?.short ?? id, auto);
+    this.playPerkActivationFx();
+    audio.playFluxSpawn();
     this.emitHud();
+  }
+  private playPerkActivationFx(): void {
+    const visualAngle = this.barge.angle + this.planingPitch + this.swellRock;
+    const armorY = (this.bargeVisual?.y ?? BARGE_CENTER_Y) + 8 * this.worldScale;
+    const pulse = this.add.graphics().setPosition(this.bargeX, armorY).setRotation(visualAngle)
+      .setDepth(11.5).setBlendMode(Phaser.BlendModes.ADD);
+    const bandW = LAYOUT.bargeWidth * 0.8 * this.worldScale;
+    const bandH = 46 * this.worldScale;
+    pulse.fillStyle(0xFFD166, 0.22).fillRoundedRect(-bandW / 2, -bandH / 2, bandW, bandH, bandH / 2);
+    pulse.lineStyle(2, 0xFFE9A8, 0.9).strokeRoundedRect(-bandW / 2, -bandH / 2, bandW, bandH, bandH / 2);
+    this.tweens.add({
+      targets: pulse, alpha: 0, scaleX: 1.06, scaleY: 1.25, duration: 380, ease: 'Cubic.Out',
+      onComplete: () => pulse.destroy(),
+    });
+    for (let i = 0; i < 5; i += 1) {
+      const offset = (i - 2) * 0.16 * LAYOUT.bargeWidth;
+      const base = this.worldPosition(offset, 20);
+      const spark = this.add.image(base.x, base.y, 'foundry-spark')
+        .setTint(i % 2 === 0 ? 0xFFD166 : 0xFFE9A8).setScale(0.75).setDepth(12.5)
+        .setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.95);
+      this.tweens.add({
+        targets: spark,
+        y: base.y - Phaser.Math.FloatBetween(24, 42) * this.worldScale,
+        x: base.x + Phaser.Math.FloatBetween(-8, 8),
+        alpha: 0, scale: 0.2, duration: 340 + i * 22, delay: i * 28, ease: 'Cubic.Out',
+        onComplete: () => spark.destroy(),
+      });
+    }
   }
   private startLeg(portNum: number): void {
     const zoneIndex = Math.floor((Math.max(1, portNum) - 1) / 2) % SECTORS.length;
@@ -1627,11 +1668,9 @@ export class GameScene extends Phaser.Scene {
   private onKeyDown(event: KeyboardEvent): void {
     audio.unlock();
     if (this.gameOver) return;
-    if (this.perkPickerActive) {
-      if (event.repeat) return;
-      if (event.code === 'Digit1' || event.code === 'Numpad1') this.pickPerk(0);
-      else if (event.code === 'Digit2' || event.code === 'Numpad2') this.pickPerk(1);
-      return;
+    if (this.perkPickerActive && !event.repeat) {
+      if (event.code === 'Digit1' || event.code === 'Numpad1') { this.pickPerk(0); return; }
+      if (event.code === 'Digit2' || event.code === 'Numpad2') { this.pickPerk(1); return; }
     }
     if (!this.started) { if (event.code === 'Space' || event.code === 'Enter') this.beginRun(); return; }
     if (event.code === 'KeyM') { this.events.emit('mute'); return; }
@@ -2417,10 +2456,6 @@ export class GameScene extends Phaser.Scene {
     if (!this.portHarvested && this.harborX <= this.bargeX) this.deliverAtSmelterPort();
     if (this.harborX < -harborMargin) {
       this.harborX = -1000; this.deliveryPort?.setVisible(false); this.deliveryBeam?.setVisible(false); this.portLabel.setVisible(false);
-      if (this.grandPerkPending) {
-        this.grandPerkPending = false;
-        if (this.started && !this.gameOver && !this.rescuePrompt) this.offerGrandSmelterPerks();
-      }
     }
   }
   private spawnHarvestBeam(x: number, y: number): void {
@@ -2527,7 +2562,6 @@ export class GameScene extends Phaser.Scene {
       this.score += cleanBonus; this.addScrap(15, scrapMult);
       this.showRewardPopup(`CLEAN RUN +${cleanBonus}`, 0x38BDF8);
     }
-    if (grand) this.grandPerkPending = true;
     this.bridgeHitsThisLeg = 0; this.gateClearedThisLeg = false;
     cargo.forEach((block, index) => this.time.delayedCall(index * 110, () => {
       const currentIndex = this.blocks.indexOf(block);
@@ -2548,6 +2582,7 @@ export class GameScene extends Phaser.Scene {
     this.nextPortAt += legDistance(this.legPortNumber);
     this.bridgesSpawnedThisLeg = 0;
     this.startLeg(this.legPortNumber);
+    if (grand && this.started && !this.gameOver && !this.rescuePrompt) this.offerGrandSmelterPerks(portNum);
     this.emitHud();
   }
   private showFirstWeldPrompt(): void {
@@ -2610,11 +2645,10 @@ export class GameScene extends Phaser.Scene {
     const rawDelta = Math.min(deltaMs / 1000, 0.033);
     if (this.perkPickerActive) {
       this.perkPickerTimer -= rawDelta;
-      if (this.perkPickerTimer <= 0) this.pickPerk(0);
+      if (this.perkPickerTimer <= 0) this.autoPickPerk();
     }
-    const slowMo = this.perkPickerActive ? 0.2 : 1;
-    const dt = rawDelta * slowMo;
-    const delta = dt;
+    const dt = rawDelta;
+    const delta = rawDelta;
     this.visualTime += delta;
     this.portFlashIntensity = Math.max(0, this.portFlashIntensity - delta * 1.4);
     this.updateBoatSurge(dt, time);

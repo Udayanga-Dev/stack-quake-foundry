@@ -43,11 +43,14 @@ export const GRAND_SMELTER_SCORE_MULT = 1.5;
 export const ZONE_LOOP_LENGTH = 10;
 export const ZONE_SCRAP_LOOP_BONUS = 0.25;
 export const PERK_MAX_STACK = 2;
+export const PERK_STRIP_SECONDS = 7;
+export const PERK_AUTO_COOLANT_LOAD = 0.55;
+export const PERK_AUTO_COOLANT_TILT_DEG = 12;
 export const PERKS = [
-  { id: 'wideKeel', name: 'WIDE KEEL', desc: '+12% buoyancy stability' },
-  { id: 'coolantVent', name: 'COOLANT VENT', desc: 'Instant -35% load vent + 0° stabilize' },
-  { id: 'magPull', name: 'MAG-PULL', desc: 'Stronger center-mass pull on weld' },
-  { id: 'overdriveAnvil', name: 'OVERDRIVE ANVIL', desc: '+25% ingot score & weld surge' },
+  { id: 'wideKeel', name: 'WIDE KEEL', short: 'KEEL +12%', desc: '+12% buoyancy stability' },
+  { id: 'coolantVent', name: 'COOLANT VENT', short: 'VENT -35%', desc: 'Instant -35% load vent + 0° stabilize' },
+  { id: 'magPull', name: 'MAG-PULL', short: 'MAG-PULL +', desc: 'Stronger center-mass pull on weld' },
+  { id: 'overdriveAnvil', name: 'OVERDRIVE ANVIL', short: 'SCORE +25%', desc: '+25% ingot score & weld surge' },
 ] as const;
 export type PerkId = typeof PERKS[number]['id'];
 export const MUTATORS = [
