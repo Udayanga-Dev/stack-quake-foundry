@@ -58,6 +58,9 @@ export const AUDIO = {
   hammerStartHz: 110, hammerEndHz: 32, hammerDuration: 0.22, steamDuration: 0.18,
   weldBaseHz: 330, weldScale: 1.12, weldMaxCombo: 12, failStartHz: 75, failEndHz: 28,
   failDuration: 0.5, masterGain: 0.08,
+  ambientBaseHz: 150, ambientSpeedHz: 260, ambientBoostHz: 420, ambientMaxHz: 900,
+  ambientHumHz: 52, ambientRumbleGain: 0.045, ambientHumGain: 0.014,
+  whooshStartHz: 380, whooshPeakHz: 940, whooshEndHz: 260, whooshDuration: 0.62,
 } as const;
 export const VFX = {
   sparkCount: 22, sparkLifeMin: 150, sparkLifeMax: 430, sparkSpeedMin: 55, sparkSpeedMax: 230,
@@ -99,10 +102,18 @@ export const WELD_TIERS = {
 } as const;
 export const SECTOR_LENGTH = 1000;
 export const SECTORS = [
-  { id: 'S1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1 },
-  { id: 'S2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.08 },
-  { id: 'S3', name: 'DEEP CORE', colors: 4, swell: 1.7, current: 1.16 },
+  { id: 'S1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1, horizonTint: 0xFFFFFF, lavaTint: 0xFFFFFF },
+  { id: 'S2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.08, horizonTint: 0xFFE9D2, lavaTint: 0xFFE7CE },
+  { id: 'S3', name: 'DEEP CORE', colors: 4, swell: 1.7, current: 1.16, horizonTint: 0xFFD8CE, lavaTint: 0xFFDAC0 },
 ] as const;
+export const AMBIENT = {
+  hazeParallax: 0.08, cableParallax: 0.2, hazeAlphaMin: 0.08, hazeAlphaMax: 0.18,
+  cableAlpha: 0.26, bucketAlpha: 0.28,
+  sectorBlendSeconds: 4,
+  swellInterval: 40, swellDuration: 9,
+  emberFrequency: 55, swellEmberFrequency: 20,
+  waterlineLoadWarn: 0.75, waterlineTiltWarnDeg: 21,
+} as const;
 export const STORAGE_SCRAP_KEY = 'stack-quake-foundry-scrap';
 export const STORAGE_HULLS_KEY = 'stack-quake-foundry-unlocked-hulls';
 export const STORAGE_SELECTED_HULL_KEY = 'stack-quake-foundry-selected-hull';
