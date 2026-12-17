@@ -4,6 +4,7 @@ export interface Block { col: number; row: number; color: string; colorIndex: nu
 export interface BargeState { angle: number; angularVelocity: number; y?: number; vy?: number; targetDraftY?: number; tiltAssistSeconds?: number; }
 export interface CruiseState { distanceMeters: number; speed: number; }
 export interface BoatSurgeState { offset: number; velocity: number; }
+export interface SpeedBoostState { timer: number; duration: number; envelope: number; }
 export interface DynamicDebris { x: number; y: number; vx: number; vy: number; rotation: number; angularVel: number; color: string; colorIndex: number; mass: number; }
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
 
@@ -37,6 +38,32 @@ export function stepBoatSurge(state: BoatSurgeState, deltaSeconds: number, targe
   state.velocity += acceleration * dt;
   state.offset += state.velocity * dt;
   return state.offset;
+}
+
+export function triggerSpeedBoost(state: SpeedBoostState, duration: number): void {
+  state.timer = Math.max(state.timer, duration);
+  state.duration = Math.max(state.duration, duration);
+}
+
+export function boostRatio(state: SpeedBoostState): number {
+  return state.duration > 0 ? clampRatio(state.timer / state.duration, 0, 1) : 0;
+}
+
+export function stepSpeedBoost(state: SpeedBoostState, deltaSeconds: number): number {
+  const dt = Math.min(deltaSeconds, 0.05);
+  if (state.timer > 0) {
+    state.timer = Math.max(0, state.timer - dt);
+  }
+  const ratio = boostRatio(state);
+  const targetEnvelope = state.timer > 0 ? Math.min(1, ratio * 2.2) : 0;
+  const rate = targetEnvelope > state.envelope ? 11 : 4.5;
+  state.envelope += (targetEnvelope - state.envelope) * (1 - Math.exp(-rate * dt));
+  if (state.timer <= 0 && state.envelope < 0.002) state.envelope = 0;
+  return ratio;
+}
+
+export function computePlaningPitch(envelope: number, planingDeg = -1.8): number {
+  return (planingDeg * Math.PI / 180) * clampRatio(envelope, 0, 1);
 }
 
 export function stepBarge(state: BargeState, blocks: readonly Block[], deltaSeconds: number, buoyancy = PHYSICS.buoyancy, time = 0, baseY = 0): boolean {

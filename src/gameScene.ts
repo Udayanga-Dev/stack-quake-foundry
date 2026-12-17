@@ -1,13 +1,16 @@
 import Phaser from 'phaser';
-import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_SURGE_LUNGE_PX, BOAT_SURGE_RECOVERY_SECONDS, BOAT_WAVE_SURGE_PX, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { audio } from './audio';
-import { applyLandingImpulse, cellCenterX, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, weldBlocks } from './physics';
+import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
 interface RippleVisual { sprite: Phaser.GameObjects.Image; age: number; }
 interface LavaSparkVisual { sprite: Phaser.GameObjects.Image; x: number; y: number; age: number; life: number; speed: number; }
+interface HeatWindStreak { x: number; y: number; length: number; speed: number; alpha: number; warm: boolean; }
 export type FailureReason = 'capsized' | 'overload' | 'stack';
+const UI_FONT = 'Inter, system-ui, -apple-system, sans-serif';
+const NUM_FONT = 'ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace';
 
 export class GameScene extends Phaser.Scene {
   private blocks: Block[] = [];
@@ -26,23 +29,27 @@ export class GameScene extends Phaser.Scene {
   private bowDropletClock = 0;
   private lavaFront!: Phaser.GameObjects.TileSprite;
   private lavaGlowTile!: Phaser.GameObjects.TileSprite;
-  private waterfallTiles: Phaser.GameObjects.Image[] = [];
-  private waterfallBlooms: Phaser.GameObjects.Image[] = [];
   private farCanyonTile!: Phaser.GameObjects.TileSprite;
   private midCanyonTile!: Phaser.GameObjects.TileSprite;
   private nearCanyonTile!: Phaser.GameObjects.TileSprite;
   private railTile!: Phaser.GameObjects.TileSprite;
   private hearthGlow!: Phaser.GameObjects.Image;
   private lavaSplashEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private bowSprayEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private smokeEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private speedDipUntil = 0;
   private wakeEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
   private speedLines!: Phaser.GameObjects.Graphics;
+  private speedStreakPool: HeatWindStreak[] = [];
   private sinking = false;
   private smashClock = 0;
   private score = 0;
   private distanceMeters = 0;
   private cruiseSpeed = BASE_CRUISE_SPEED;
   private surgeUntil = 0;
+  private speedBoost: SpeedBoostState = { timer: 0, duration: SURGE_SECONDS, envelope: 0 };
+  private planingPitch = 0;
+  private currentBoostMultiplier = 1;
   private invulnerableUntil = 0;
   private rescuePrompt = false;
   private rescuePromptShown = false;
@@ -57,25 +64,25 @@ export class GameScene extends Phaser.Scene {
   private portFlashIntensity = 0;
   private portAheadBadge?: Phaser.GameObjects.Container;
   private portAheadText?: Phaser.GameObjects.Text;
-  private activePopups: Array<{ text: Phaser.GameObjects.Text; y: number }> = [];
+  private activePopups: Array<{ container: Phaser.GameObjects.Container; y: number }> = [];
   private viewportWidth = GAME_WIDTH;
   private viewportHeight = GAME_HEIGHT;
   private riverSurfaceY: number = LAYOUT.lavaY;
   private bargeX = BARGE_CENTER_X;
   private baseAnchorX = BARGE_CENTER_X;
   private boatSurge: BoatSurgeState = { offset: 0, velocity: 0 };
-  private lungeElapsed = Number.POSITIVE_INFINITY;
   private worldScale = 1;
   private lavaTile!: Phaser.GameObjects.TileSprite;
-  private laserTile!: Phaser.GameObjects.TileSprite;
   private weldSeams: Phaser.GameObjects.Image[] = [];
   private deliveryBeam?: Phaser.GameObjects.Graphics;
   private deliveryPort?: Phaser.GameObjects.Graphics;
   private portLabel!: Phaser.GameObjects.Text;
   private gateVisual!: Phaser.GameObjects.Graphics;
   private gateClearanceLabel!: Phaser.GameObjects.Text;
-  private bowSplash!: Phaser.GameObjects.Image;
-  private surgeFlame!: Phaser.GameObjects.Image;
+  private bowWakeRibbon!: Phaser.GameObjects.Image;
+  private sternWakeRibbon!: Phaser.GameObjects.Image;
+  private thrusterGraphics!: Phaser.GameObjects.Graphics;
+  private hullDynamicGraphics!: Phaser.GameObjects.Graphics;
   private totalWelds = 0;
   private combo = 1;
   private best = 0;
@@ -146,9 +153,12 @@ export class GameScene extends Phaser.Scene {
     this.debrisBodies = []; this.speedDipUntil = 0; this.sinking = false;
     this.started = false; this.gameOver = false;
     this.elapsed = 0; this.visualTime = 0; this.magmaBurstClock = 0; this.smashClock = 0;
-    this.boatSurge = { offset: 0, velocity: 0 }; this.lungeElapsed = Number.POSITIVE_INFINITY;
+    this.boatSurge = { offset: 0, velocity: 0 };
+    this.speedBoost = { timer: 0, duration: SURGE_SECONDS, envelope: 0 };
+    this.planingPitch = 0;
+    this.currentBoostMultiplier = 1;
     this.lavaSparkClock = 0; this.bowDropletClock = 0;
-    this.score = 0; this.totalWelds = 0; this.keyHintsAlpha = .76; this.combo = 1; this.overdriveUntil = 0;
+    this.score = 0; this.totalWelds = 0; this.keyHintsAlpha = .82; this.combo = 1; this.overdriveUntil = 0;
     this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.rescuePromptShown = false; this.nextPortAt = PORT_INTERVAL; this.lastBridgeLeg = -1; this.gateX = -1000;
     this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false; this.portFlashIntensity = 0; this.activePopups = [];
     this.buoyancy = PHYSICS.buoyancy; this.centerPull = PHYSICS.centerPull; this.cooldownScale = 1;
@@ -174,43 +184,87 @@ export class GameScene extends Phaser.Scene {
     });
     this.thermalOrbs = []; this.nextThermalAt = 180;
     this.drawFoundry();
-    this.atmosphere = this.add.image(-128, 0, 'volcanic-atmosphere').setOrigin(0).setDisplaySize(GAME_WIDTH + 256, LAYOUT.lavaY).setDepth(-1);
+    this.atmosphere = this.add.image(-128, 0, 'volcanic-atmosphere').setOrigin(0).setDisplaySize(GAME_WIDTH + 256, LAYOUT.lavaY + 18).setDepth(-1);
     this.farCanyonTile = this.add.tileSprite(-128, 0, GAME_WIDTH + 256, GAME_HEIGHT, 'canyon-far').setOrigin(0).setDepth(0);
     this.midCanyonTile = this.add.tileSprite(-128, 0, GAME_WIDTH + 256, GAME_HEIGHT, 'canyon-mid').setOrigin(0).setDepth(1);
     this.nearCanyonTile = this.add.tileSprite(-128, 0, GAME_WIDTH + 256, GAME_HEIGHT, 'canyon-near').setOrigin(0).setDepth(1.8);
-    this.waterfallTiles = [0, 1, 2].map((index) => this.add.image(GAME_WIDTH * (.18 + index * .32), 140, 'lava-waterfall').setOrigin(.5, 0).setBlendMode(Phaser.BlendModes.ADD).setDepth(1.6));
-    this.waterfallBlooms = [0, 1, 2].map((index) => this.add.image(GAME_WIDTH * (.2 + index * .3), LAYOUT.lavaY - 28, 'waterfall-bloom').setBlendMode(Phaser.BlendModes.ADD).setDepth(2.6).setAlpha(.8));
     this.lavaGlowTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-glow').setOrigin(0).setDepth(1.9).setBlendMode(Phaser.BlendModes.ADD);
     this.lavaTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-river').setOrigin(0).setDepth(2);
-    this.lavaFront = this.add.tileSprite(-128, LAYOUT.lavaY - 8, GAME_WIDTH + 256, 42, 'lava-surface').setOrigin(0).setDepth(4);
+    this.lavaFront = this.add.tileSprite(-128, LAYOUT.lavaY - 12, GAME_WIDTH + 256, 48, 'lava-surface').setOrigin(0).setDepth(4);
     this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
     this.bargeHull = this.add.image(0, 0, 'barge-hull').setDisplaySize(LAYOUT.bargeWidth, LAYOUT.bargeHeight);
     this.loadBeacon = this.add.image(0, 0, 'warning-beacon').setDisplaySize(28, 28).setBlendMode(Phaser.BlendModes.ADD).setDepth(5).setVisible(false);
-    this.bakeCanvasTexture('bow-splash', 120, 70, (ctx) => {
-      const glow = ctx.createRadialGradient(65, 40, 3, 65, 40, 45); glow.addColorStop(0, 'rgba(255,245,175,.95)'); glow.addColorStop(.3, 'rgba(255,130,20,.8)'); glow.addColorStop(1, 'rgba(255,70,0,0)'); ctx.fillStyle = glow; ctx.fillRect(0, 0, 120, 70);
-      ctx.strokeStyle = '#fff0a8'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(6, 48); ctx.quadraticCurveTo(50, 10, 108, 40); ctx.stroke();
+    this.bakeCanvasTexture('bow-wake-ribbon', 176, 56, (ctx) => {
+      // Textured molten wake ribbon hugging the angled iron plough waterline
+      const baseGlow = ctx.createLinearGradient(0, 28, 172, 28);
+      baseGlow.addColorStop(0, 'rgba(255,90,0,0)');
+      baseGlow.addColorStop(0.45, 'rgba(255,107,20,0.45)');
+      baseGlow.addColorStop(0.85, 'rgba(255,196,64,0.85)');
+      baseGlow.addColorStop(1, 'rgba(255,244,180,0.9)');
+      ctx.fillStyle = baseGlow;
+      ctx.beginPath();
+      ctx.moveTo(12, 46);
+      ctx.bezierCurveTo(64, 42, 118, 28, 166, 12);
+      ctx.lineTo(172, 22);
+      ctx.bezierCurveTo(128, 40, 68, 52, 12, 52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 228, 130, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(46, 44);
+      ctx.bezierCurveTo(96, 36, 134, 24, 168, 14);
+      ctx.stroke();
+      // Crust speckles and molten droplets along wake ribbon
+      for (let i = 0; i < 12; i += 1) {
+        const px = 28 + i * 11;
+        const py = 44 - (i * i) * 0.19;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,220,102,0.72)' : 'rgba(63,16,5,0.65)';
+        ctx.fillRect(px, py, 5 - (i % 3), 2);
+      }
     });
-    this.bakeCanvasTexture('surge-flame', 100, 60, (ctx) => {
-      ctx.fillStyle = '#00d2ff'; ctx.beginPath(); ctx.moveTo(95, 5); ctx.lineTo(4, 30); ctx.lineTo(95, 55); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#fff3b0'; ctx.beginPath(); ctx.moveTo(88, 20); ctx.lineTo(22, 30); ctx.lineTo(88, 40); ctx.closePath(); ctx.fill();
+    this.bakeCanvasTexture('stern-wake-ribbon', 180, 44, (ctx) => {
+      const grad = ctx.createLinearGradient(0, 22, 180, 22);
+      grad.addColorStop(0, 'rgba(255,90,0,0)');
+      grad.addColorStop(0.55, 'rgba(255,135,28,0.42)');
+      grad.addColorStop(1, 'rgba(255,232,140,0.82)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(0, 14);
+      ctx.lineTo(176, 8);
+      ctx.lineTo(176, 36);
+      ctx.lineTo(0, 30);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,244,184,0.65)';
+      ctx.fillRect(36, 19, 136, 5);
     });
-    this.bowSplash = this.add.image(BARGE_CENTER_X, LAYOUT.bargeY, 'bow-splash').setDisplaySize(120, 70).setBlendMode(Phaser.BlendModes.ADD).setDepth(4);
-    this.surgeFlame = this.add.image(-LAYOUT.bargeWidth / 2 + 22, 23, 'surge-flame').setDisplaySize(90, 52).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
-    this.bargeVisual.add([this.bargeHull, this.surgeFlame]);
+    this.bakeCanvasTexture('smoke-puff', 32, 32, (ctx) => {
+      const g = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
+      g.addColorStop(0, 'rgba(30,41,59,0.72)');
+      g.addColorStop(0.55, 'rgba(15,23,42,0.42)');
+      g.addColorStop(1, 'rgba(15,23,42,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 32, 32);
+    });
+    this.sternWakeRibbon = this.add.image(-LAYOUT.bargeWidth * 0.52, 30, 'stern-wake-ribbon').setOrigin(1, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.55);
+    this.bowWakeRibbon = this.add.image(LAYOUT.bargeWidth * 0.36, 24, 'bow-wake-ribbon').setOrigin(0.5, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.8);
+    this.thrusterGraphics = this.add.graphics();
+    this.hullDynamicGraphics = this.add.graphics();
+    this.bargeVisual.add([this.sternWakeRibbon, this.thrusterGraphics, this.bargeHull, this.hullDynamicGraphics, this.bowWakeRibbon]);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
-    this.laserTile = this.add.tileSprite(this.craneX, LAYOUT.craneY + 136, 4, 0, 'laser-dots').setOrigin(.5, 0).setDepth(7).setBlendMode(Phaser.BlendModes.ADD).setAlpha(.22);
-    this.aimGraphics = this.add.graphics().setDepth(8).setBlendMode(Phaser.BlendModes.ADD);
-    this.aimHint = this.add.text(0, 0, 'AIM & DROP', { fontFamily: 'sans-serif', fontSize: '13px', color: '#d9fbff', fontStyle: 'bold', stroke: '#07121d', strokeThickness: 4 }).setOrigin(.5).setDepth(9).setVisible(false);
-    this.matchText = this.add.text(0, 0, 'MATCH!', { fontFamily: 'sans-serif', fontSize: '15px', color: '#FFF7D6', fontStyle: 'bold', stroke: '#3B2600', strokeThickness: 5, backgroundColor: '#8A5A08', padding: { x: 8, y: 4 } }).setOrigin(.5).setDepth(10).setVisible(false);
+    this.aimGraphics = this.add.graphics().setDepth(8);
+    this.aimHint = this.add.text(0, 0, 'AIM & DROP', { fontFamily: UI_FONT, fontSize: '13px', color: '#E2E8F0', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 8, y: 4 } }).setOrigin(.5).setDepth(9).setVisible(false);
+    this.matchText = this.add.text(0, 0, 'MATCH!', { fontFamily: UI_FONT, fontSize: '14px', color: '#FFFBEB', fontStyle: 'bold', backgroundColor: '#92400E', padding: { x: 8, y: 4 } }).setOrigin(.5).setDepth(10).setVisible(false);
     this.plasmaGraphics = this.add.graphics().setDepth(8).setBlendMode(Phaser.BlendModes.ADD);
     this.hammer = this.add.container(this.bargeX, LAYOUT.hammerY).setDepth(8);
     this.hammer.add(this.add.image(0, 0, 'hammer-press').setDisplaySize(500, 74));
     this.gateVisual = this.add.graphics().setPosition(-1000, 0).setDepth(5).setVisible(false);
-    this.gateClearanceLabel = this.add.text(-1000, 0, '', { fontFamily: 'sans-serif', fontSize: '11px', color: '#ffe6a0', fontStyle: 'bold', stroke: '#111722', strokeThickness: 3 }).setOrigin(.5).setDepth(6).setVisible(false);
+    this.gateClearanceLabel = this.add.text(-1000, 0, '', { fontFamily: NUM_FONT, fontSize: '13px', color: '#FFE6A0', fontStyle: 'bold', backgroundColor: '#111722', padding: { x: 8, y: 3 } }).setOrigin(.5).setDepth(6).setVisible(false);
     const touchHints = this.sys.game.device.input.touch;
     this.keyHints = (touchHints ? ['DRAG · AIM', 'TAP · DROP', 'TAP · SMASH'] : ['A/D · AIM', 'CLICK/S · DROP', 'SPACE · SMASH']).map((label) =>
-      this.add.text(0, 0, label, { fontFamily: 'sans-serif', fontSize: '11px', color: '#d8e1ec', fontStyle: 'bold', backgroundColor: '#1B2230', padding: { x: 7, y: 4 }, stroke: '#111722', strokeThickness: 2 }).setOrigin(.5).setDepth(5),
+      this.add.text(0, 0, label, { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 9, y: 4 } }).setOrigin(.5).setDepth(5),
     );
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(6).setVisible(false));
     this.ghostSprite = this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(5).setAlpha(0.34).setVisible(false);
@@ -218,8 +272,8 @@ export class GameScene extends Phaser.Scene {
     this.deliveryPort = this.add.graphics().setPosition(-1000, 0).setDepth(5).setVisible(false);
     this.deliveryBeam = this.add.graphics().setDepth(7).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
     this.portLabel = this.add.text(-1000, 0, 'SMELTER PORT · HARBOR', {
-      fontFamily: 'sans-serif', fontSize: '15px', color: '#FFF4C2', fontStyle: 'bold',
-      stroke: '#061422', strokeThickness: 4, backgroundColor: '#081C2E', padding: { x: 12, y: 5 },
+      fontFamily: UI_FONT, fontSize: '15px', color: '#FFF4C2', fontStyle: 'bold',
+      backgroundColor: '#081C2E', padding: { x: 12, y: 5 },
     }).setOrigin(.5).setDepth(7).setVisible(false);
     this.portAheadBadge = this.add.container(GAME_WIDTH - 18, LAYOUT.lavaY - 44).setDepth(25).setVisible(false);
     const badgeBg = this.add.graphics();
@@ -227,7 +281,7 @@ export class GameScene extends Phaser.Scene {
     badgeBg.lineStyle(2, 0x00e5ff, .95).strokeRoundedRect(-146, -16, 146, 32, 8);
     badgeBg.lineStyle(1, 0xffe066, .8).strokeRoundedRect(-143, -13, 140, 26, 6);
     this.portAheadText = this.add.text(-73, 0, 'PORT AHEAD ▶', {
-      fontFamily: 'sans-serif', fontSize: '13px', color: '#7DF9FF', fontStyle: 'bold', stroke: '#040B14', strokeThickness: 3,
+      fontFamily: UI_FONT, fontSize: '13px', color: '#7DF9FF', fontStyle: 'bold',
     }).setOrigin(.5);
     this.portAheadBadge.add([badgeBg, this.portAheadText]);
     if (!this.textures.exists('foundry-spark')) {
@@ -253,17 +307,46 @@ export class GameScene extends Phaser.Scene {
       gravityY: -90, scale: { start: 1.3, end: 0.1 }, alpha: { start: 0.75, end: 0 },
       tint: [0xffffff, 0xc8f9ff, 0xffe066], blendMode: 'ADD', emitting: false,
     }).setDepth(12);
+    this.smokeEmitter = this.add.particles(0, 0, 'smoke-puff', {
+      maxParticles: 28,
+      lifespan: { min: 700, max: 1300 },
+      speedX: { min: -140, max: -55 },
+      speedY: { min: -75, max: -35 },
+      scale: { start: 0.45, end: 1.45 },
+      alpha: { start: 0.44, end: 0 },
+      emitting: false,
+    }).setDepth(2.9);
     this.lavaSplashEmitter = this.add.particles(0, 0, 'foundry-spark', {
       maxParticles: 40, lifespan: { min: 360, max: 920 }, speed: { min: 120, max: 420 },
       angle: { min: 215, max: 325 }, gravityY: 520, scale: { start: 1.2, end: 0 },
       alpha: { start: 1, end: 0 }, tint: [0xfff4a3, 0xffb000, 0xff4d00], blendMode: 'ADD', emitting: false,
     }).setDepth(12);
+    this.bowSprayEmitter = this.add.particles(0, 0, 'foundry-spark', {
+      maxParticles: 42,
+      lifespan: { min: 260, max: 560 },
+      speedX: { min: -210, max: -75 },
+      speedY: { min: -185, max: -65 },
+      gravityY: 520,
+      scale: { start: 0.95, end: 0.1 },
+      alpha: { start: 0.95, end: 0 },
+      tint: [0xFFF7D6, 0xFFD166, 0xFF8A1E],
+      blendMode: 'ADD',
+      emitting: false,
+    }).setDepth(4.5);
     this.wakeEmitter = this.add.particles(0, 0, 'foundry-spark', {
-      maxParticles: 64, lifespan: { min: 360, max: 760 }, speedX: { min: -115, max: -38 }, speedY: { min: -26, max: 20 },
-      scale: { start: .75, end: 0 }, alpha: { start: .9, end: 0 }, tint: [0x00d2ff, 0xffe066, 0xff6b2b],
+      maxParticles: 64, lifespan: { min: 360, max: 760 }, speedX: { min: -135, max: -45 }, speedY: { min: -22, max: 18 },
+      scale: { start: .78, end: 0 }, alpha: { start: .88, end: 0 }, tint: [0x38BDF8, 0xFFE066, 0xFF6B2B],
       blendMode: 'ADD', frequency: 32, quantity: 2, emitting: false,
     }).setDepth(4);
-    this.speedLines = this.add.graphics().setDepth(2.85).setBlendMode(Phaser.BlendModes.ADD);
+    this.speedLines = this.add.graphics().setDepth(2.85);
+    this.speedStreakPool = Array.from({ length: 12 }, (_, idx) => ({
+      x: (idx * 137) % GAME_WIDTH,
+      y: 130 + ((idx * 47) % 340),
+      length: 36 + ((idx * 23) % 68),
+      speed: 520 + ((idx * 41) % 320),
+      alpha: 0.16 + (idx % 4) * 0.06,
+      warm: idx % 3 === 0,
+    }));
     this.lavaSparkPool = Array.from({ length: 36 }, () => ({
       sprite: this.add.image(-1000, -1000, 'foundry-spark').setVisible(false).setDepth(2.95).setBlendMode(Phaser.BlendModes.ADD),
       x: -1000, y: -1000, age: 99, life: 1, speed: 0,
@@ -473,31 +556,175 @@ export class GameScene extends Phaser.Scene {
     });
     this.bakeCanvasTexture('warning-beacon', 48, 48, (ctx) => { const g = ctx.createRadialGradient(24, 24, 2, 24, 24, 23); g.addColorStop(0, '#fff6e8'); g.addColorStop(.28, '#ff3448'); g.addColorStop(.66, 'rgba(255,35,54,.68)'); g.addColorStop(1, 'rgba(255,35,54,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 48, 48); });
     this.bakeCanvasTexture('barge-hull', LAYOUT.bargeWidth, LAYOUT.bargeHeight, (ctx) => {
-      const hull = ctx.createLinearGradient(0, 34, 0, 128); hull.addColorStop(0, '#62758b'); hull.addColorStop(.16, '#27364a'); hull.addColorStop(.52, '#101826'); hull.addColorStop(1, '#03070d');
-      ctx.shadowColor = '#ff4d00'; ctx.shadowBlur = 20; ctx.fillStyle = hull;
-      ctx.beginPath(); ctx.moveTo(20, 42); ctx.lineTo(440, 42); ctx.lineTo(494, 28); ctx.lineTo(558, 63); ctx.lineTo(512, 104); ctx.lineTo(454, 123); ctx.lineTo(82, 123); ctx.lineTo(40, 106); ctx.lineTo(15, 76); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#b5c4d4'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(26, 43); ctx.lineTo(438, 43); ctx.lineTo(494, 30); ctx.stroke();
-      ctx.strokeStyle = '#ffad32'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(438, 47); ctx.lineTo(496, 35); ctx.lineTo(548, 63); ctx.lineTo(508, 96); ctx.stroke();
-      ctx.fillStyle = '#111a28'; ctx.beginPath(); ctx.moveTo(138, 56); ctx.lineTo(422, 56); ctx.lineTo(458, 64); ctx.lineTo(442, 94); ctx.lineTo(123, 94); ctx.lineTo(105, 74); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = '#71849a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(116, 54); ctx.lineTo(425, 54); ctx.lineTo(460, 65); ctx.stroke();
-      ctx.strokeStyle = '#46596f'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(128, 98); ctx.lineTo(444, 98); ctx.stroke();
-      // Raised stern boiler and smokestack.
-      const boiler = ctx.createLinearGradient(48, 6, 130, 58); boiler.addColorStop(0, '#c6d0da'); boiler.addColorStop(.2, '#46566b'); boiler.addColorStop(.54, '#1d2b3d'); boiler.addColorStop(1, '#070d17');
-      ctx.fillStyle = boiler; ctx.beginPath(); ctx.moveTo(48, 52); ctx.lineTo(58, 23); ctx.quadraticCurveTo(67, 8, 91, 8); ctx.lineTo(126, 19); ctx.lineTo(139, 53); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = '#111a26'; ctx.fillRect(74, 2, 21, 24); ctx.fillStyle = '#66788c'; ctx.fillRect(70, 0, 29, 7); ctx.fillStyle = '#ff6a12'; ctx.fillRect(78, 12, 12, 8);
-      ctx.fillStyle = '#ff5a0b'; ctx.shadowColor = '#ff7a00'; ctx.shadowBlur = 12; ctx.beginPath(); ctx.arc(93, 40, 15, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
-      ctx.fillStyle = '#ffe48a'; ctx.beginPath(); ctx.arc(93, 40, 8, 0, Math.PI * 2); ctx.fill();
-      // Riveted armored gunwales, deck bolts and heat-shield ram.
-      ctx.strokeStyle = '#a8b7c7'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(36, 48); ctx.lineTo(108, 48); ctx.moveTo(144, 49); ctx.lineTo(430, 49); ctx.stroke();
-      ctx.fillStyle = '#d8e2ed';
-      for (let x = 30; x < 468; x += 28) { ctx.beginPath(); ctx.arc(x, x < 110 ? 53 : 50, 2.5, 0, Math.PI * 2); ctx.fill(); ctx.beginPath(); ctx.arc(x, 112, 2.5, 0, Math.PI * 2); ctx.fill(); }
-      ctx.fillStyle = '#f04c0a'; ctx.shadowColor = '#ff5900'; ctx.shadowBlur = 16; ctx.beginPath(); ctx.moveTo(480, 38); ctx.lineTo(558, 63); ctx.lineTo(508, 91); ctx.lineTo(520, 63); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#ffe28a'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(497, 47); ctx.lineTo(541, 63); ctx.lineTo(511, 80); ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,255,255,.45)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(35, 83); ctx.lineTo(480, 83); ctx.stroke();
-      ctx.strokeStyle = '#f8fbff'; ctx.lineWidth = 8; ctx.beginPath(); ctx.moveTo(38, 53); ctx.lineTo(473, 53); ctx.stroke();
-      ctx.strokeStyle = '#e52f46'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(38, 53); ctx.lineTo(473, 53); ctx.stroke();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; for (let x = 52; x < 470; x += 30) { ctx.beginPath(); ctx.moveTo(x, 48); ctx.lineTo(x, 59); ctx.stroke(); }
-      ctx.fillStyle = '#fff'; ctx.fillRect(86, 47, 10, 12); ctx.fillStyle = '#e52f46'; ctx.fillRect(88, 49, 6, 8);
+      // Main armored smelter hull silhouette
+      const hull = ctx.createLinearGradient(0, 32, 0, 126);
+      hull.addColorStop(0, '#5B6E84');
+      hull.addColorStop(0.16, '#273548');
+      hull.addColorStop(0.55, '#111927');
+      hull.addColorStop(1, '#060910');
+      ctx.fillStyle = hull;
+      ctx.beginPath();
+      ctx.moveTo(32, 42);
+      ctx.lineTo(442, 42);
+      ctx.lineTo(498, 28);
+      ctx.lineTo(568, 66);
+      ctx.lineTo(516, 108);
+      ctx.lineTo(454, 124);
+      ctx.lineTo(74, 124);
+      ctx.lineTo(34, 105);
+      ctx.lineTo(24, 72);
+      ctx.closePath();
+      ctx.fill();
+
+      // Angled iron plough prow armor plates (heat-treated nose ram)
+      const prowGrad = ctx.createLinearGradient(470, 30, 566, 104);
+      prowGrad.addColorStop(0, '#94A3B8');
+      prowGrad.addColorStop(0.35, '#475569');
+      prowGrad.addColorStop(0.7, '#1E293B');
+      prowGrad.addColorStop(1, '#7C2D12');
+      ctx.fillStyle = prowGrad;
+      ctx.beginPath();
+      ctx.moveTo(476, 33);
+      ctx.lineTo(498, 28);
+      ctx.lineTo(568, 66);
+      ctx.lineTo(516, 108);
+      ctx.lineTo(486, 108);
+      ctx.lineTo(518, 67);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(498, 30);
+      ctx.lineTo(566, 66);
+      ctx.lineTo(516, 106);
+      ctx.stroke();
+
+      // Armored mid-hull recessed side belt & gunwale bevels
+      ctx.fillStyle = '#0B121E';
+      ctx.beginPath();
+      ctx.moveTo(138, 56);
+      ctx.lineTo(436, 56);
+      ctx.lineTo(466, 67);
+      ctx.lineTo(448, 100);
+      ctx.lineTo(124, 100);
+      ctx.lineTo(110, 76);
+      ctx.closePath();
+      ctx.fill();
+
+      // Riveted upper gunwale plating
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(34, 42, 408, 11);
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(32, 43);
+      ctx.lineTo(442, 43);
+      ctx.lineTo(498, 29);
+      ctx.stroke();
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(116, 55);
+      ctx.lineTo(436, 55);
+      ctx.lineTo(466, 67);
+      ctx.stroke();
+
+      // Armor plate panel seams
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 2;
+      for (const sx of [162, 236, 310, 384, 456]) {
+        ctx.beginPath();
+        ctx.moveTo(sx, 55);
+        ctx.lineTo(sx - 8, 118);
+        ctx.stroke();
+      }
+
+      // Crisp metallic rivets along gunwale and lower armor belt
+      ctx.fillStyle = '#CBD5E1';
+      for (let x = 44; x <= 460; x += 22) {
+        ctx.beginPath(); ctx.arc(x, 48, 1.8, 0, Math.PI * 2); ctx.fill();
+        if (x >= 80 && x <= 446) {
+          ctx.beginPath(); ctx.arc(x, 112, 1.8, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+
+      // Recessed Boost Charge Strip channel along the side armor band (x: 158..418, y: 59..66)
+      ctx.fillStyle = '#070B13';
+      ctx.fillRect(158, 59, 260, 7);
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(158, 59, 260, 7);
+
+      // Three recessed side furnace porthole housings (x: 196, 268, 340, y: 83)
+      for (const px of [196, 268, 340]) {
+        ctx.fillStyle = '#1E293B';
+        ctx.beginPath(); ctx.arc(px, 83, 11, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#64748B';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#090D16';
+        ctx.beginPath(); ctx.arc(px, 83, 7, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Riveted stern thruster nozzle housing (left stern edge, x: 4..38, y: 54..96)
+      const nozzleGrad = ctx.createLinearGradient(6, 54, 6, 96);
+      nozzleGrad.addColorStop(0, '#64748B');
+      nozzleGrad.addColorStop(0.5, '#1E293B');
+      nozzleGrad.addColorStop(1, '#0F172A');
+      ctx.fillStyle = nozzleGrad;
+      ctx.beginPath();
+      ctx.moveTo(36, 56);
+      ctx.lineTo(14, 53);
+      ctx.lineTo(6, 61);
+      ctx.lineTo(6, 89);
+      ctx.lineTo(14, 97);
+      ctx.lineTo(36, 94);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.fillStyle = '#05080F';
+      ctx.fillRect(4, 61, 6, 28);
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(15, 56); ctx.lineTo(15, 94); ctx.stroke();
+      ctx.fillStyle = '#E2E8F0';
+      for (const ry of [60, 75, 90]) {
+        ctx.beginPath(); ctx.arc(26, ry, 1.7, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Raised stern boiler & flanged smokestack
+      const boiler = ctx.createLinearGradient(48, 6, 130, 58);
+      boiler.addColorStop(0, '#94A3B8');
+      boiler.addColorStop(0.25, '#334155');
+      boiler.addColorStop(0.65, '#1E293B');
+      boiler.addColorStop(1, '#090E17');
+      ctx.fillStyle = boiler;
+      ctx.beginPath();
+      ctx.moveTo(46, 52);
+      ctx.lineTo(56, 22);
+      ctx.quadraticCurveTo(66, 8, 92, 8);
+      ctx.lineTo(126, 20);
+      ctx.lineTo(138, 52);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#111827';
+      ctx.fillRect(72, 2, 22, 22);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(68, 0, 30, 6);
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(68, 0, 30, 6);
+      ctx.fillStyle = '#1E293B';
+      ctx.beginPath(); ctx.arc(92, 36, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#94A3B8';
+      ctx.lineWidth = 2;
+      ctx.stroke();
     });
     this.bakeCanvasTexture('hammer-press', 680, 100, (ctx) => {
       ctx.shadowColor = '#FF5500'; ctx.shadowBlur = 14;
@@ -532,90 +759,218 @@ export class GameScene extends Phaser.Scene {
     draw(context);
     this.textures.addCanvas(key, canvas);
   }
+  private periodicHeight(x: number, period: number, seed: number): number {
+    const t = (x / period) * Math.PI * 2;
+    return Math.sin(t + seed) * 0.5
+      + Math.sin(t * 2 + seed * 1.7) * 0.28
+      + Math.sin(t * 5 + seed * 2.9) * 0.14
+      + Math.sin(t * 11 + seed * 4.3) * 0.08;
+  }
   private bakeRiverTextures(): void {
     this.bakeCanvasTexture('lava-glow', 512, 180, (ctx) => {
       const glow = ctx.createLinearGradient(0, 0, 0, 180);
-      glow.addColorStop(0, 'rgba(255,220,95,.42)'); glow.addColorStop(.2, 'rgba(255,92,22,.44)');
-      glow.addColorStop(.64, 'rgba(188,25,0,.3)'); glow.addColorStop(1, 'rgba(20,5,12,0)');
-      ctx.fillStyle = glow; ctx.fillRect(0, 0, 512, 180);
-      ctx.globalAlpha = .28;
-      for (let x = 0; x < 512; x += 32) {
-        const y = 18 + Math.sin(x * .034) * 8;
-        ctx.fillStyle = '#ffc447'; ctx.beginPath(); ctx.ellipse(x, y, 18 + (x % 5), 3, 0, 0, Math.PI * 2); ctx.fill();
+      glow.addColorStop(0, 'rgba(255,209,102,0.34)');
+      glow.addColorStop(0.24, 'rgba(255,90,0,0.28)');
+      glow.addColorStop(0.7, 'rgba(138,24,4,0.16)');
+      glow.addColorStop(1, 'rgba(20,5,12,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, 512, 180);
+    });
+    this.bakeCanvasTexture('lava-river', 1024, 180, (ctx) => {
+      const base = ctx.createLinearGradient(0, 0, 0, 180);
+      base.addColorStop(0, '#FFD166');
+      base.addColorStop(0.09, '#FF7A00');
+      base.addColorStop(0.32, '#D93800');
+      base.addColorStop(0.72, '#6E1D07');
+      base.addColorStop(1, '#2B0903');
+      ctx.fillStyle = base;
+      ctx.fillRect(0, 0, 1024, 180);
+
+      for (let v = 0; v < 5; v += 1) {
+        const baseY = 20 + v * 30;
+        ctx.strokeStyle = v === 0 ? '#FFE89E' : '#FF7A00';
+        ctx.lineWidth = v === 0 ? 4 : 2.5;
+        ctx.globalAlpha = 0.72 - v * 0.1;
+        ctx.beginPath();
+        for (let x = 0; x <= 1024; x += 16) {
+          const y = baseY + this.periodicHeight(x, 1024, 1.3 + v * 2.1) * 14;
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
       }
       ctx.globalAlpha = 1;
+
+      const cols = 16;
+      const cellW = 1024 / cols;
+      for (let row = 0; row < 4; row += 1) {
+        const cyBase = 24 + row * 38;
+        for (let col = 0; col < cols; col += 1) {
+          const seed = row * 31 + col * 17;
+          const jitterX = Math.sin(seed * 2.3) * 12;
+          const jitterY = Math.cos(seed * 1.9) * 8;
+          const cx = col * cellW + cellW * 0.5 + jitterX;
+          const cy = cyBase + jitterY;
+          const rx = 20 + Math.abs(Math.sin(seed * 3.1)) * 18;
+          const ry = 9 + Math.abs(Math.cos(seed * 2.7)) * 7;
+          const drawCrust = (offsetX: number): void => {
+            ctx.beginPath();
+            const pts = 7;
+            for (let p = 0; p < pts; p += 1) {
+              const a = (p / pts) * Math.PI * 2;
+              const rScale = 0.78 + 0.28 * Math.sin(seed + p * 2.4);
+              const px = cx + offsetX + Math.cos(a) * rx * rScale;
+              const py = cy + Math.sin(a) * ry * rScale;
+              if (p === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.fillStyle = row % 2 === 0 ? '#3F1005' : '#6E1D07';
+            ctx.fill();
+            ctx.strokeStyle = 'rgba(255, 136, 36, 0.48)';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+          };
+          drawCrust(0);
+          if (cx - rx < 8) drawCrust(1024);
+          if (cx + rx > 1016) drawCrust(-1024);
+        }
+      }
     });
-    this.bakeCanvasTexture('lava-river', 512, 180, (ctx) => {
-      const g = ctx.createLinearGradient(0, 0, 0, 180); g.addColorStop(0, '#ffe066'); g.addColorStop(0.12, '#ff5500'); g.addColorStop(0.46, '#b81d00'); g.addColorStop(1, '#12050b');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, 512, 180);
-      for (let x = 0; x < 512; x += 8) { const y = 7 + Math.sin(x * .05) * 5 + Math.sin(x * .12) * 3; ctx.fillStyle = x % 3 ? '#ff8a19' : '#fff0a8'; ctx.fillRect(x, y, 5, 2); }
-      for (let i = 0; i < 26; i++) { ctx.fillStyle = i % 2 ? '#ffb800' : '#ff5500'; ctx.globalAlpha = .32; ctx.beginPath(); ctx.ellipse((i * 79) % 512, 50 + (i * 31) % 120, 2 + i % 4, 1 + i % 3, 0, 0, Math.PI * 2); ctx.fill(); }
-    });
-    this.bakeCanvasTexture('lava-surface', 512, 42, (ctx) => {
-      const gradient = ctx.createLinearGradient(0, 0, 0, 42);
-      gradient.addColorStop(0, 'rgba(255,238,139,.8)'); gradient.addColorStop(.18, 'rgba(255,107,0,.76)'); gradient.addColorStop(.68, 'rgba(255,75,0,.34)'); gradient.addColorStop(1, 'rgba(255,55,0,0)');
-      ctx.fillStyle = gradient; ctx.beginPath(); ctx.moveTo(0, 10);
-      for (let x = 0; x <= 512; x += 8) ctx.lineTo(x, 10 + Math.sin(x * .028) * 5 + Math.sin(x * .071) * 3);
-      ctx.lineTo(512, 42); ctx.lineTo(0, 42); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,245,174,.92)'; ctx.lineWidth = 2; ctx.beginPath();
-      for (let x = 0; x <= 512; x += 8) ctx.lineTo(x, 9 + Math.sin(x * .028) * 5 + Math.sin(x * .071) * 3);
-      ctx.stroke();
+    this.bakeCanvasTexture('lava-surface', 1024, 48, (ctx) => {
+      const gradient = ctx.createLinearGradient(0, 6, 0, 48);
+      gradient.addColorStop(0, 'rgba(255, 209, 102, 0.88)');
+      gradient.addColorStop(0.22, 'rgba(255, 90, 0, 0.78)');
+      gradient.addColorStop(0.65, 'rgba(110, 29, 7, 0.42)');
+      gradient.addColorStop(1, 'rgba(43, 9, 3, 0)');
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.moveTo(0, 14);
+      for (let x = 0; x <= 1024; x += 8) {
+        const y = 13 + this.periodicHeight(x, 1024, 0.8) * 6;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(1024, 48);
+      ctx.lineTo(0, 48);
+      ctx.closePath();
+      ctx.fill();
+
+      for (let i = 0; i < 28; i += 1) {
+        const x = (i / 28) * 1024;
+        const y = 15 + this.periodicHeight(x, 1024, 0.8) * 6;
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(63, 16, 5, 0.82)' : 'rgba(255, 209, 102, 0.78)';
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + 18, y - 2);
+        ctx.lineTo(x + 24, y + 3);
+        ctx.lineTo(x + 5, y + 4);
+        ctx.closePath();
+        ctx.fill();
+      }
     });
   }
   private bakeCanyonTextures(): void {
     this.bakeCanvasTexture('volcanic-atmosphere', 512, 720, (ctx) => {
-      const gradient = ctx.createLinearGradient(0, 0, 0, 560);
-      gradient.addColorStop(0, '#0A0E17'); gradient.addColorStop(.58, '#24110B'); gradient.addColorStop(1, '#4D1B0A');
-      ctx.fillStyle = gradient; ctx.fillRect(0, 0, 512, 560);
-      const haze = ctx.createRadialGradient(256, 548, 12, 256, 548, 280);
-      haze.addColorStop(0, 'rgba(255,174,51,.42)'); haze.addColorStop(.45, 'rgba(255,91,22,.18)'); haze.addColorStop(1, 'rgba(255,91,22,0)');
-      ctx.fillStyle = haze; ctx.fillRect(0, 0, 512, 560);
+      const gradient = ctx.createLinearGradient(0, 0, 0, 720);
+      gradient.addColorStop(0, '#0A0E17');
+      gradient.addColorStop(0.42, '#141118');
+      gradient.addColorStop(0.78, '#2B1209');
+      gradient.addColorStop(1, '#3D1709');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 512, 720);
     });
-    this.bakeCanvasTexture('canyon-far', 512, 720, (ctx) => {
-      const glow = ctx.createRadialGradient(256, 525, 5, 256, 525, 350); glow.addColorStop(0, 'rgba(255,145,42,.26)'); glow.addColorStop(1, 'rgba(255,145,42,0)'); ctx.fillStyle = glow; ctx.fillRect(0, 0, 512, 720);
-      ctx.fillStyle = '#131722'; ctx.beginPath(); ctx.moveTo(0, 525);
-      for (let x = 0; x <= 512; x += 8) { const y = 360 + Math.sin(x * .019) * 48 + Math.sin(x * .047) * 23 + Math.sin(x * .11) * 11; ctx.lineTo(x, y); }
-      ctx.lineTo(512, 560); ctx.lineTo(0, 560); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(255,151,73,.26)'; ctx.fillRect(0, 548, 512, 16);
-      for (const chimney of [{ x: 82, w: 23, h: 108 }, { x: 334, w: 31, h: 142 }, { x: 454, w: 18, h: 88 }]) {
-        ctx.fillStyle = '#131722'; ctx.fillRect(chimney.x, 410 - chimney.h, chimney.w, chimney.h);
-        ctx.fillRect(chimney.x - 5, 410 - chimney.h, chimney.w + 10, 9);
-        ctx.fillStyle = 'rgba(255,117,49,.18)'; ctx.beginPath(); ctx.ellipse(chimney.x + chimney.w / 2, 410 - chimney.h - 10, 22, 8, 0, 0, Math.PI * 2); ctx.fill();
+    this.bakeCanvasTexture('canyon-far', 1024, 720, (ctx) => {
+      ctx.fillStyle = '#121622';
+      ctx.beginPath();
+      ctx.moveTo(0, 720);
+      for (let x = 0; x <= 1024; x += 16) {
+        const n = this.periodicHeight(x, 1024, 1.1);
+        const stepped = Math.round((330 + n * 105) / 14) * 14;
+        ctx.lineTo(x, stepped);
       }
+      ctx.lineTo(1024, 720);
+      ctx.closePath();
+      ctx.fill();
+
+      for (const fallX of [240, 760]) {
+        const notchY = Math.round((330 + this.periodicHeight(fallX, 1024, 1.1) * 105) / 14) * 14;
+        const fallGrad = ctx.createLinearGradient(fallX - 18, notchY, fallX + 18, 600);
+        fallGrad.addColorStop(0, 'rgba(255, 138, 36, 0.24)');
+        fallGrad.addColorStop(0.45, 'rgba(255, 90, 0, 0.16)');
+        fallGrad.addColorStop(1, 'rgba(255, 90, 0, 0)');
+        ctx.fillStyle = fallGrad;
+        ctx.beginPath();
+        ctx.moveTo(fallX - 6, notchY + 4);
+        ctx.lineTo(fallX + 8, notchY + 4);
+        ctx.lineTo(fallX + 16, 610);
+        ctx.lineTo(fallX - 14, 610);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      const horizonFog = ctx.createLinearGradient(0, 440, 0, 650);
+      horizonFog.addColorStop(0, 'rgba(43, 18, 9, 0)');
+      horizonFog.addColorStop(0.65, 'rgba(43, 18, 9, 0.45)');
+      horizonFog.addColorStop(1, 'rgba(61, 22, 8, 0.65)');
+      ctx.fillStyle = horizonFog;
+      ctx.fillRect(0, 440, 1024, 280);
     });
-    this.bakeCanvasTexture('canyon-mid', 512, 720, (ctx) => {
-      const furnaceHorizon = ctx.createLinearGradient(0, 430, 0, 690);
-      furnaceHorizon.addColorStop(0, 'rgba(255,122,38,0)'); furnaceHorizon.addColorStop(.7, 'rgba(255,111,33,.12)'); furnaceHorizon.addColorStop(1, 'rgba(255,173,63,.2)');
-      ctx.fillStyle = furnaceHorizon; ctx.fillRect(0, 420, 512, 300);
+    this.bakeCanvasTexture('canyon-mid', 1024, 720, (ctx) => {
       ctx.fillStyle = '#0D111A';
-      for (let i = 0; i < 8; i += 1) {
-        const x = i * 74 - 20, length = 85 + (i * 37 % 105), width = 30 + (i * 19 % 28);
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + width * .25, length * .45); ctx.lineTo(x + width * .4, length * .35); ctx.lineTo(x + width * .52, length); ctx.lineTo(x + width * .7, length * .78); ctx.lineTo(x + width, 0); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      for (let x = 0; x <= 1024; x += 24) {
+        const drop = 76 + Math.max(0, this.periodicHeight(x, 1024, 2.7)) * 96;
+        const jagged = (x % 48 === 0 ? 18 : -8);
+        ctx.lineTo(x, Math.max(24, drop + jagged));
       }
-      ctx.beginPath(); ctx.moveTo(0, 720); for (let x = 0; x <= 512; x += 7) { const y = 550 + Math.sin(x * .025) * 34 + Math.sin(x * .09) * 19 + Math.sin(x * .19) * 8; ctx.lineTo(x, y); }
-      ctx.lineTo(512, 720); ctx.closePath(); ctx.fill();
+      ctx.lineTo(1024, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(0, 720);
+      for (let x = 0; x <= 1024; x += 16) {
+        const n = this.periodicHeight(x, 1024, 4.2);
+        const y = 472 + Math.round((n * 76) / 10) * 10;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(1024, 720);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 107, 43, 0.22)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let x = 0; x <= 1024; x += 16) {
+        const n = this.periodicHeight(x, 1024, 4.2);
+        const y = 472 + Math.round((n * 76) / 10) * 10;
+        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     });
-    this.bakeCanvasTexture('canyon-near', 512, 720, (ctx) => {
-      const mist = ctx.createLinearGradient(0, 480, 0, 680); mist.addColorStop(0, 'rgba(255,107,43,0)'); mist.addColorStop(1, 'rgba(255,107,43,.17)'); ctx.fillStyle = mist; ctx.fillRect(0, 470, 512, 250);
-      ctx.fillStyle = 'rgba(8,11,17,.88)'; ctx.beginPath(); ctx.moveTo(0, 720); for (let x = 0; x <= 512; x += 9) ctx.lineTo(x, 630 + Math.sin(x * .04) * 25 + Math.sin(x * .12) * 12); ctx.lineTo(512, 720); ctx.closePath(); ctx.fill();
-    });
-    this.bakeCanvasTexture('lava-waterfall', 128, 512, (ctx) => {
-      ctx.fillStyle = '#111722'; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 43); ctx.lineTo(18, 36); ctx.lineTo(31, 50); ctx.lineTo(46, 31); ctx.lineTo(60, 39); ctx.lineTo(77, 24); ctx.lineTo(97, 38); ctx.lineTo(112, 29); ctx.lineTo(128, 42); ctx.lineTo(128, 0); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = '#FF6B2B'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(43, 30); ctx.lineTo(55, 41); ctx.lineTo(68, 26); ctx.lineTo(81, 35); ctx.stroke();
-      ctx.shadowColor = '#ff5a12'; ctx.shadowBlur = 24; ctx.fillStyle = 'rgba(255,76,16,.44)';
-      ctx.beginPath(); ctx.moveTo(49, 0); ctx.bezierCurveTo(28, 100, 83, 142, 59, 235); ctx.bezierCurveTo(38, 315, 98, 410, 68, 512); ctx.lineTo(96, 512); ctx.bezierCurveTo(120, 407, 71, 330, 94, 234); ctx.bezierCurveTo(118, 143, 62, 91, 80, 0); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0;
-      ctx.strokeStyle = '#ff6b2b'; ctx.lineWidth = 13; ctx.globalAlpha = .72; ctx.beginPath(); ctx.moveTo(65, 0); ctx.bezierCurveTo(47, 100, 91, 142, 75, 235); ctx.bezierCurveTo(60, 315, 101, 410, 82, 512); ctx.stroke();
-      ctx.strokeStyle = '#FFE066'; ctx.lineWidth = 4; ctx.globalAlpha = .98; ctx.beginPath(); ctx.moveTo(65, 4); ctx.bezierCurveTo(53, 103, 89, 142, 75, 235); ctx.bezierCurveTo(63, 315, 98, 410, 82, 508); ctx.stroke();
-      for (let i = 0; i < 7; i += 1) { ctx.strokeStyle = i % 2 ? 'rgba(255,224,102,.72)' : 'rgba(255,255,210,.48)'; ctx.lineWidth = 1 + i % 3; ctx.beginPath(); ctx.moveTo(61 + i * 3, i * 4); ctx.bezierCurveTo(42 + i * 4, 110, 93 - i * 2, 180, 70 + i * 2, 300 + i * 25); ctx.stroke(); }
-      ctx.globalAlpha = 1;
+    this.bakeCanvasTexture('canyon-near', 1024, 720, (ctx) => {
+      const mist = ctx.createLinearGradient(0, 500, 0, 680);
+      mist.addColorStop(0, 'rgba(255, 90, 0, 0)');
+      mist.addColorStop(1, 'rgba(255, 90, 0, 0.12)');
+      ctx.fillStyle = mist;
+      ctx.fillRect(0, 500, 1024, 220);
+
+      ctx.fillStyle = 'rgba(8, 11, 17, 0.92)';
+      ctx.beginPath();
+      ctx.moveTo(0, 720);
+      for (let x = 0; x <= 1024; x += 16) {
+        const n = this.periodicHeight(x, 1024, 6.4);
+        const y = 602 + Math.round((n * 42) / 8) * 8;
+        ctx.lineTo(x, y);
+      }
+      ctx.lineTo(1024, 720);
+      ctx.closePath();
+      ctx.fill();
     });
     this.bakeCanvasTexture('gantry-rail', 128, 20, (ctx) => {
       const steel = ctx.createLinearGradient(0, 0, 0, 20); steel.addColorStop(0, '#d8e4ef'); steel.addColorStop(.2, '#52657b'); steel.addColorStop(.55, '#172333'); steel.addColorStop(1, '#8998a8'); ctx.fillStyle = steel; ctx.fillRect(0, 2, 128, 16); ctx.fillStyle = '#b88a3e'; ctx.fillRect(0, 18, 128, 2); ctx.fillStyle = '#e8f1fb'; ctx.fillRect(0, 2, 128, 2); for (let x = 8; x < 128; x += 32) { ctx.fillStyle = '#243348'; ctx.fillRect(x, 5, 5, 8); }
     });
     this.bakeCanvasTexture('heat-glow', 96, 20, (ctx) => { const g = ctx.createRadialGradient(48, 10, 2, 48, 10, 48); g.addColorStop(0, 'rgba(255,245,205,.95)'); g.addColorStop(.35, 'rgba(255,110,28,.78)'); g.addColorStop(1, 'rgba(255,55,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 96, 20); });
-    this.bakeCanvasTexture('waterfall-bloom', 128, 64, (ctx) => { const g = ctx.createRadialGradient(64, 32, 2, 64, 32, 62); g.addColorStop(0, 'rgba(255,255,220,.98)'); g.addColorStop(.18, 'rgba(255,224,102,.94)'); g.addColorStop(.4, 'rgba(255,85,0,.78)'); g.addColorStop(1, 'rgba(255,55,0,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 64); for (let i = 0; i < 10; i += 1) { const x = 64 + Math.sin(i * 3.7) * (8 + i * 3), y = 32 + Math.cos(i * 2.2) * (5 + i); ctx.fillStyle = `rgba(255,255,220,${.45 - i * .035})`; ctx.beginPath(); ctx.arc(x, y, 3 + (i % 3), 0, Math.PI * 2); ctx.fill(); } });
     this.bakeCanvasTexture('ghost-block', BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => { ctx.fillStyle = 'rgba(225,250,255,.12)'; this.roundedPath(ctx, 3, 3, BLOCK_WIDTH - 6, BLOCK_HEIGHT - 6, 7); ctx.fill(); ctx.setLineDash([7, 4]); ctx.strokeStyle = '#f5fbff'; ctx.lineWidth = 3; this.roundedPath(ctx, 3, 3, BLOCK_WIDTH - 6, BLOCK_HEIGHT - 6, 7); ctx.stroke(); ctx.setLineDash([]); });
-    this.bakeCanvasTexture('laser-dots', 8, 16, (ctx) => { ctx.fillStyle = 'rgba(219,250,255,.9)'; ctx.fillRect(3, 0, 2, 8); });
     this.bakeCanvasTexture('weld-seam', 64, 10, (ctx) => { const g = ctx.createLinearGradient(0, 0, 0, 10); g.addColorStop(0, 'rgba(255,224,102,0)'); g.addColorStop(.5, '#fff7cc'); g.addColorStop(1, 'rgba(255,224,102,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 64, 10); });
   }
   private layout(width: number, height: number): void {
@@ -631,19 +986,16 @@ export class GameScene extends Phaser.Scene {
     this.barge.y = boatY;
     this.bargeVisual?.setPosition(this.bargeX, boatY).setScale(this.worldScale);
     this.hearthGlow?.setPosition(width / 2, height * .61).setDisplaySize(width * .9, height * .86);
-    this.atmosphere?.setPosition(-128, 0).setDisplaySize(width + 256, riverY);
+    this.atmosphere?.setPosition(-128, 0).setDisplaySize(width + 256, riverY + 18);
     this.lavaTile?.setPosition(-128, riverY).setSize(width + 256, Math.max(60, height - riverY));
     this.lavaGlowTile?.setPosition(-128, riverY).setSize(width + 256, Math.max(60, height - riverY));
-    this.lavaFront?.setPosition(-128, riverY - 8).setSize(width + 256, 42);
-    this.bowSplash?.setPosition(this.bargeX + this.worldScale * LAYOUT.bargeWidth * .47, boatY + 9).setScale(this.worldScale);
+    this.lavaFront?.setPosition(-128, riverY - 12).setSize(width + 256, 48);
     this.farCanyonTile?.setPosition(-128, 0).setSize(width + 256, height);
     this.midCanyonTile?.setPosition(-128, 0).setSize(width + 256, height);
     this.nearCanyonTile?.setPosition(-128, 0).setSize(width + 256, height);
-    this.waterfallTiles.forEach((tile, index) => tile.setPosition(width * (.18 + index * .32), 110).setDisplaySize(90, Math.max(120, riverY - 110)));
-    this.waterfallBlooms.forEach((bloom, index) => bloom.setPosition(width * (.2 + index * .3), riverY - 28));
-    this.railTile?.setPosition(-128, 78).setSize(width + 256, 20);
+    this.railTile?.setPosition(-128, 86).setSize(width + 256, 20);
     this.hammer?.setPosition(this.craneX, LAYOUT.hammerY).setScale(Math.min(1, width / 900));
-    this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], 112).setAlpha(this.keyHintsAlpha));
+    this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], 116).setAlpha(this.keyHintsAlpha));
     this.crane?.setY(LAYOUT.craneY);
     this.portAheadBadge?.setPosition(width - 18, riverY - 44);
     if (this.gateVisual?.visible && this.gateX >= -this.gateHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawGroundedGate();
@@ -792,15 +1144,12 @@ export class GameScene extends Phaser.Scene {
     audio.smash();
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
-      const callout = result.clusters.length >= 3 ? 'TRIPLE FORGE!' : result.clusters.length === 2 ? 'DOUBLE WELD!' : 'LOAD LIGHTENED!';
-      this.showRewardPopup(callout, '#FFE7A3');
       for (const _cluster of result.clusters) {
         this.totalWelds += 1;
         if (this.totalWelds > 0 && this.totalWelds % 5 === 0) this.activateOverdrive();
       }
       const scoreGain = FORGED_INGOT_VALUE * result.clusters.length * this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
       this.score += scoreGain;
-      this.surgeUntil = this.elapsed + SURGE_SECONDS;
       this.triggerBoatSurge();
       // Prevent a weld surge from teleporting past an unvisited Smelter Port.
       const surgeTarget = this.distanceMeters + SURGE_DISTANCE;
@@ -809,7 +1158,7 @@ export class GameScene extends Phaser.Scene {
         : surgeTarget;
       this.blocks.forEach((block) => { block.row = Math.max(0, Math.floor(block.row * 0.78)); });
       this.settleAndRecount();
-      this.showRewardPopup(`+${scoreGain} · COMBO x${this.combo}`, '#FFF3B0');
+      this.showRewardPopup(`+${scoreGain.toLocaleString('en-US')}  ·  FORGED x${result.blocksWelded}  ·  BOOST`, 0xF59E0B);
       this.combo = Math.min(10, this.combo + 1); this.barge.angularVelocity -= PHYSICS.smashImpulse * this.barge.angle;
       audio.weld(this.combo); this.events.emit('weld', result.blocksWelded);
       this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), this.bargeX, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale - BLOCK_ROW_STEP * this.worldScale);
@@ -824,7 +1173,7 @@ export class GameScene extends Phaser.Scene {
     this.blocks.forEach((block) => { block.row = Math.max(0, block.row - 1); }); this.settleAndRecount();
     this.steamEmitter.explode(34, this.bargeX, this.bargeVisual.y - 8);
     audio.overdrive();
-    this.showRewardPopup('BOILER OVERDRIVE · 2X POWER', '#7DF9FF');
+    this.showRewardPopup('BOILER OVERDRIVE  ·  2X POWER', 0x38BDF8);
   }
 
   private async revive(): Promise<void> {
@@ -870,10 +1219,17 @@ export class GameScene extends Phaser.Scene {
     this.blocks = []; this.debrisBodies.forEach(({ sprite }) => sprite.setVisible(false)); this.debrisBodies = [];
     this.dropInProgress = false; this.bufferedDropUntil = 0; this.distanceMeters = 0; this.score = 0; this.combo = 1;
     this.lastBridgeLeg = -1; this.portFlashIntensity = 0; this.portAheadBadge?.setVisible(false);
-    this.activePopups.forEach(({ text }) => text.destroy()); this.activePopups = [];
+    this.activePopups.forEach(({ container }) => container.destroy()); this.activePopups = [];
+    this.speedBoost = { timer: 0, duration: SURGE_SECONDS, envelope: 0 };
+    this.planingPitch = 0;
     this.scene.get('UiScene')?.events.emit('reset');
     this.retries += 1;
-    this.tweens.killAll(); this.time.removeAllEvents(); this.sparkEmitter?.stop(); this.sparkEmitter?.killAll(); this.emberEmitter?.stop(); this.emberEmitter?.killAll(); this.steamEmitter?.stop(); this.steamEmitter?.killAll();
+    this.tweens.killAll(); this.time.removeAllEvents();
+    this.sparkEmitter?.stop(); this.sparkEmitter?.killAll();
+    this.emberEmitter?.stop(); this.emberEmitter?.killAll();
+    this.steamEmitter?.stop(); this.steamEmitter?.killAll();
+    this.smokeEmitter?.stop(); this.smokeEmitter?.killAll();
+    this.bowSprayEmitter?.stop(); this.bowSprayEmitter?.killAll();
     gameplayStop(); this.scene.stop('UiScene');
     this.scene.restart();
   }
@@ -940,22 +1296,17 @@ export class GameScene extends Phaser.Scene {
     this.score += 250; this.blocks.forEach((block) => { block.mass *= .9; });
     this.triggerBoatSurge();
     this.sparkEmitter.explode(24, x, y); audio.overdrive();
-    this.showRewardPopup('+250 MAGMA BOOST!  LOAD VENTED', '#7DF9FF');
+    this.showRewardPopup('+250  ·  SURGE  ·  -10% LOAD', 0x38BDF8);
     this.emitHud(); return true;
   }
   private triggerBoatSurge(): void {
-    this.lungeElapsed = 0;
-    this.tweens.killTweensOf(this.cameras.main);
-    this.cameras.main.setZoom(1);
-    this.tweens.add({ targets: this.cameras.main, zoom: .965, duration: 190, ease: 'Cubic.Out', yoyo: true, hold: 190 });
+    triggerSpeedBoost(this.speedBoost, SURGE_SECONDS);
+    this.surgeUntil = Math.max(this.surgeUntil, this.elapsed + SURGE_SECONDS);
   }
   private updateBoatSurge(dt: number, timeMs: number): void {
-    this.lungeElapsed += dt;
-    const recovery = Phaser.Math.Clamp(this.lungeElapsed / BOAT_SURGE_RECOVERY_SECONDS, 0, 1);
-    const smoothRecovery = recovery * recovery * (3 - 2 * recovery);
-    const lungeTarget = this.lungeElapsed < BOAT_SURGE_RECOVERY_SECONDS ? BOAT_SURGE_LUNGE_PX * (1 - smoothRecovery) : 0;
+    const boostForward = this.speedBoost.envelope * BOAT_SURGE_LUNGE_PX;
     const waveSurge = Math.sin(timeMs * .0045) * BOAT_WAVE_SURGE_PX;
-    stepBoatSurge(this.boatSurge, dt, lungeTarget + waveSurge);
+    stepBoatSurge(this.boatSurge, dt, boostForward + waveSurge);
     this.bargeX = this.baseAnchorX + this.boatSurge.offset;
   }
   private updateLavaFlow(dt: number, timeMs: number): void {
@@ -985,18 +1336,23 @@ export class GameScene extends Phaser.Scene {
       if (fade <= 0 || spark.x < -8) spark.sprite.setVisible(false);
     }
   }
-  private renderSpeedLines(): void {
-    const intensity = Phaser.Math.Clamp(1 - this.lungeElapsed / .82, 0, 1);
+  private renderSpeedLines(dt = 0): void {
     this.speedLines.clear();
-    if (intensity <= 0) return;
-    const span = this.viewportWidth + 200;
-    for (let index = 0; index < 18; index += 1) {
-      const travel = index * 173 - this.visualTime * (360 + this.cruiseSpeed * .65);
-      const x = ((travel % span) + span) % span - 100;
-      const y = 150 + (index * 61) % Math.max(1, this.riverSurfaceY - 190);
-      const length = 28 + (index * 29) % 74;
-      this.speedLines.lineStyle(index % 4 === 0 ? 2 : 1, index % 3 === 0 ? 0xffd66b : 0x79eaff, intensity * (.18 + .38 * Math.sin(this.visualTime * 8 + index) ** 2));
-      this.speedLines.lineBetween(x, y, x - length, y);
+    const intensity = this.speedBoost.envelope;
+    if (intensity <= 0.01) return;
+    const span = this.viewportWidth + 160;
+    const topY = 124;
+    const yRange = Math.max(80, this.riverSurfaceY - 190);
+    for (let i = 0; i < this.speedStreakPool.length; i += 1) {
+      const streak = this.speedStreakPool[i];
+      streak.x -= (streak.speed + this.cruiseSpeed * 1.4) * dt;
+      if (streak.x + streak.length < -40) {
+        streak.x = span + (i * 37) % 120;
+        streak.y = topY + ((i * 61 + Math.floor(this.visualTime * 19)) % yRange);
+      }
+      const color = streak.warm ? 0xFDE68A : 0x7DD3FC;
+      this.speedLines.lineStyle(1, color, streak.alpha * intensity);
+      this.speedLines.lineBetween(streak.x, streak.y, streak.x - streak.length, streak.y);
     }
   }
   private advanceThermalOrbs(delta: number): void {
@@ -1078,7 +1434,7 @@ export class GameScene extends Phaser.Scene {
           this.speedDipUntil = this.elapsed + .85;
           this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 55);
           this.spawnLavaSplash(this.bargeX, this.riverSurfaceY - 8, 14);
-          this.showRewardPopup(`BRIDGE STRUCK · ${cut} CRATES LOST`, '#FDA4AF');
+          this.showRewardPopup(`BRIDGE STRUCK  ·  -${cut} CRATES`, 0xFB7185);
         }
       }
       if (this.gateX < -gateMargin) {
@@ -1172,34 +1528,41 @@ export class GameScene extends Phaser.Scene {
     beam.fillStyle(0xffffff, .92).fillRect(x - 2, coilY, 4, Math.max(20, y - coilY));
     this.tweens.add({ targets: beam, alpha: 0, duration: 380, ease: 'Cubic.Out', onComplete: () => beam.destroy() });
   }
-  private showRewardPopup(label: string, color = '#FFE7A3'): void {
+  private showRewardPopup(label: string, accentColor = 0xF59E0B): void {
     const boatY = this.barge.y ?? this.riverSurfaceY - 24;
     let targetY = boatY - 290;
     if (this.gateVisual?.visible) {
       const bridgeTopY = this.bridgeUndersideY() - 54;
       targetY = Math.min(targetY, bridgeTopY - 36);
     }
-    targetY = Math.max(96, targetY);
-    this.activePopups = this.activePopups.filter((entry) => entry.text.active);
+    targetY = Math.max(114, targetY);
+    this.activePopups = this.activePopups.filter((entry) => entry.container.active);
     for (const existing of this.activePopups) {
-      if (Math.abs(existing.y - targetY) < 30) {
-        const stepUp = targetY - 30;
-        targetY = stepUp >= 96 ? stepUp : existing.y + 30;
+      if (Math.abs(existing.y - targetY) < 40) {
+        const stepUp = targetY - 40;
+        targetY = stepUp >= 114 ? stepUp : existing.y + 40;
       }
     }
     const popupX = Phaser.Math.Clamp(this.bargeX, 220, Math.max(220, this.viewportWidth - 220));
-    const text = this.add.text(popupX, targetY, label, {
-      fontFamily: 'sans-serif', fontSize: this.viewportWidth < 500 ? '15px' : '21px',
-      color, fontStyle: 'bold', stroke: '#090C15', strokeThickness: 6,
-    }).setShadow(0, 3, '#050811', 6, true, true).setOrigin(.5).setDepth(55);
-    const entry = { text, y: targetY };
+    const container = this.add.container(popupX, targetY).setDepth(55);
+    const text = this.add.text(4, 0, label, {
+      fontFamily: NUM_FONT, fontSize: '15px', color: '#F8FAFC', fontStyle: 'bold',
+    }).setOrigin(.5);
+    const pillW = Math.max(176, text.width + 32);
+    const pillH = 34;
+    const bg = this.add.graphics();
+    bg.fillStyle(0x0B1220, 0.82).fillRoundedRect(-pillW / 2, -pillH / 2, pillW, pillH, 6);
+    bg.lineStyle(1, 0x334155, 0.7).strokeRoundedRect(-pillW / 2, -pillH / 2, pillW, pillH, 6);
+    bg.fillStyle(accentColor, 1).fillRoundedRect(-pillW / 2, -pillH / 2, 3, pillH, { tl: 6, bl: 6, tr: 0, br: 0 });
+    container.add([bg, text]);
+    const entry = { container, y: targetY };
     this.activePopups.push(entry);
     this.tweens.add({
-      targets: text, alpha: 0, y: targetY - 24, delay: 680, duration: 420,
+      targets: container, alpha: 0, y: targetY - 22, delay: 750, duration: 420, ease: 'Cubic.Out',
       onComplete: () => {
         const idx = this.activePopups.indexOf(entry);
         if (idx >= 0) this.activePopups.splice(idx, 1);
-        text.destroy();
+        container.destroy();
       },
     });
   }
@@ -1208,7 +1571,7 @@ export class GameScene extends Phaser.Scene {
     this.portFlashIntensity = 1;
     this.nextPortAt += PORT_INTERVAL;
     this.events.emit('port', this.activePortNumber);
-    this.showRewardPopup(`SMELTER PORT ${this.activePortNumber} · EXTRACTOR ACTIVE`, '#7DF9FF');
+    this.showRewardPopup(`PORT ${this.activePortNumber}  ·  EXTRACTOR ACTIVE`, 0x38BDF8);
     this.barge.angularVelocity = 0;
     this.tweens.killTweensOf(this.barge);
     this.tweens.add({ targets: this.barge, angle: 0, duration: 750, ease: 'Cubic.Out' });
@@ -1225,7 +1588,7 @@ export class GameScene extends Phaser.Scene {
       this.spawnHarvestBeam(position.x, position.y);
       this.sparkEmitter.explode(16, position.x, position.y);
       this.steamEmitter.explode(6, position.x, position.y);
-      this.showRewardPopup(`+${payout.toLocaleString()} · INGOT ${index + 1}`, '#FFE7A3');
+      this.showRewardPopup(`+${payout.toLocaleString('en-US')}  ·  INGOT ${index + 1}`, 0xF59E0B);
       this.renderWorld(); this.emitHud();
     }));
   }
@@ -1235,17 +1598,39 @@ export class GameScene extends Phaser.Scene {
     const seam = this.worldBlockPosition(cluster[0]);
     this.firstWeldPromptShown = true;
     this.weldPrompt?.destroy();
-    this.weldPrompt = this.add.text(seam.x + 76 * this.worldScale, seam.y - 32, 'PRESS SPACE / TAP SMASH TO WELD!', {
-      fontFamily: 'sans-serif', fontSize: this.worldScale < .7 ? '11px' : '14px', color: '#fff2b0', fontStyle: 'bold',
-      stroke: '#111722', strokeThickness: 5, backgroundColor: '#263044', padding: { x: 8, y: 6 },
+    this.weldPrompt = this.add.text(seam.x + 76 * this.worldScale, seam.y - 32, 'WELD READY  ·  PRESS SPACE / TAP', {
+      fontFamily: UI_FONT, fontSize: '13px', color: '#FFF7D6', fontStyle: 'bold',
+      backgroundColor: '#1E293B', padding: { x: 10, y: 6 },
     }).setOrigin(0, .5).setDepth(30);
     this.tweens.add({ targets: this.weldPrompt, alpha: .68, duration: 420, yoyo: true, repeat: -1 });
   }
   private emitHud(): void {
-    this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
+    const clusters = findWeldClusters(this.blocks);
+    const weldCount = clusters.reduce((sum, cluster) => sum + cluster.length, 0);
+    this.hasValidWeld = weldCount >= 2;
     const portProgress = Phaser.Math.Clamp(1 - (this.nextPortAt - this.distanceMeters) / PORT_INTERVAL, 0, 1);
-    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, distance: this.distanceMeters, speed: this.cruiseSpeed, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld, nextPort: this.nextPortAt, portProgress, loadRatio: hullLoadRatio(this.blocks, HULL_CRITICAL_MASS) });
-    this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld);
+    const activeBoostRatio = boostRatio(this.speedBoost);
+    this.scene.get('UiScene')?.events.emit('hud', {
+      score: this.score,
+      distance: this.distanceMeters,
+      speed: this.cruiseSpeed,
+      combo: this.combo,
+      angle: this.barge.angle,
+      best: this.best,
+      started: this.started,
+      cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale),
+      welds: this.totalWelds,
+      muted: audio.isMuted,
+      nextColor: this.currentColor,
+      hasValidWeld: this.hasValidWeld,
+      weldCount,
+      nextPort: this.nextPortAt,
+      portProgress,
+      loadRatio: hullLoadRatio(this.blocks, HULL_CRITICAL_MASS),
+      boostRatio: activeBoostRatio,
+      boostMultiplier: this.currentBoostMultiplier,
+    });
+    this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld, weldCount);
   }
 
   public update(time: number, deltaMs: number): void {
@@ -1278,7 +1663,14 @@ export class GameScene extends Phaser.Scene {
       this.autoDropRemaining -= delta;
       if (this.autoDropRemaining <= 0) this.dropBlock();
     }
-    const overdrive = this.elapsed < this.overdriveUntil, surge = this.elapsed < this.surgeUntil;
+    const overdrive = this.elapsed < this.overdriveUntil;
+    const activeBoostRatio = stepSpeedBoost(this.speedBoost, delta);
+    const surge = this.elapsed < this.surgeUntil || this.speedBoost.timer > 0;
+    this.planingPitch = computePlaningPitch(this.speedBoost.envelope, BOAT_PLANING_PITCH_DEG);
+    const targetZoom = 1 - (1 - BOOST_CAMERA_ZOOM) * this.speedBoost.envelope;
+    this.cameras.main.setZoom(targetZoom);
+    this.currentBoostMultiplier = (overdrive ? 2 : 1) * (surge ? BOOST_SPEED_MULTIPLIER : 1);
+
     if (this.started) {
       const cruise = { distanceMeters: this.distanceMeters, speed: this.cruiseSpeed };
       stepCruise(cruise, delta, overdrive, surge, this.elapsed < this.speedDipUntil ? .48 : 1);
@@ -1293,22 +1685,25 @@ export class GameScene extends Phaser.Scene {
       this.loadVentClock += delta;
       if (this.loadVentClock >= .48) {
         this.loadVentClock = 0;
-        const stern = this.worldPosition(-LAYOUT.bargeWidth * .34, -15);
-        this.steamEmitter.explode(7, stern.x, stern.y - 18);
+        const sternVent = this.worldPosition(-LAYOUT.bargeWidth * .34, -15);
+        this.steamEmitter.explode(7, sternVent.x, sternVent.y - 18);
       }
     } else this.loadVentClock = 0;
-    const stern = this.worldPosition(-LAYOUT.bargeWidth * .43, 26);
+    const stern = this.worldPosition(-LAYOUT.bargeWidth * .49, 10 + this.speedBoost.envelope * 2);
     this.wakeEmitter.setPosition(stern.x, stern.y);
-    this.wakeEmitter.setFrequency(Phaser.Math.Clamp(54 - this.cruiseSpeed * .08, 14, 48), Phaser.Math.Clamp(1 + Math.floor(this.cruiseSpeed / 180), 1, 3));
+    this.wakeEmitter.setFrequency(
+      Phaser.Math.Clamp(48 - this.cruiseSpeed * .08 - this.speedBoost.envelope * 18, 10, 48),
+      Phaser.Math.Clamp(1 + Math.floor(this.cruiseSpeed / 160) + (this.speedBoost.timer > 0 ? 2 : 0), 1, 5),
+    );
     this.wakeEmitter.emitting = this.started && !this.gameOver;
     if (this.started && !this.gameOver) {
       this.bowDropletClock += delta;
-      const dropletPeriod = Math.max(.065, .28 - this.cruiseSpeed * .00045);
+      const dropletPeriod = Math.max(.045, .18 - this.cruiseSpeed * .00035 - this.speedBoost.envelope * .045);
       while (this.bowDropletClock >= dropletPeriod) {
         this.bowDropletClock -= dropletPeriod;
-        const prow = this.worldPosition(LAYOUT.bargeWidth * .47, 26);
-        const count = Phaser.Math.Clamp(Math.floor(this.cruiseSpeed / 130), 1, 4);
-        this.lavaSplashEmitter.explode(count, prow.x, prow.y);
+        const prowSpray = this.worldPosition(237, 20);
+        const count = Phaser.Math.Clamp(1 + Math.floor(this.cruiseSpeed / 140) + (this.speedBoost.timer > 0 ? 2 : 0), 1, 5);
+        this.bowSprayEmitter.explode(count, prowSpray.x, prowSpray.y);
       }
     }
     if (overdrive || surge) {
@@ -1316,10 +1711,13 @@ export class GameScene extends Phaser.Scene {
       this.barge.angle *= Math.exp(-delta * (overdrive ? 2.8 : 1.35));
     }
     this.trailClock += delta;
-    if (this.trailClock >= .18) {
+    if (this.trailClock >= .16) {
       this.trailClock = 0;
-      this.steamEmitter.explode(2, this.bargeX - this.worldScale * (LAYOUT.bargeWidth / 2 - 90), this.bargeVisual.y - 48 * this.worldScale);
-      this.sparkEmitter.explode(2, this.bargeX - this.worldScale * (LAYOUT.bargeWidth / 2 - 12), this.bargeVisual.y + 14 * this.worldScale);
+      const stackPos = this.worldPosition(-212, -66);
+      this.smokeEmitter.explode(1, stackPos.x, stackPos.y);
+      if (Math.random() < 0.42 || activeBoostRatio > 0) {
+        this.sparkEmitter.explode(1, stackPos.x, stackPos.y - 4);
+      }
     }
     if (this.started) this.advanceGate(delta);
     if (this.started && tipped) {
@@ -1334,7 +1732,7 @@ export class GameScene extends Phaser.Scene {
       const edge = this.worldPosition(side * LAYOUT.bargeWidth / 2, 0);
       this.sparkEmitter.explode(8, edge.x, edge.y);
     }
-    this.renderWorld();
+    this.renderWorld(delta);
     if (this.started) {
       this.scene.get('UiScene')?.events.emit('cooldown', Phaser.Math.Clamp(this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), 0, 1));
       this.emitHud();
@@ -1342,19 +1740,92 @@ export class GameScene extends Phaser.Scene {
     if (Math.abs(this.barge.angle) >= TIP_ANGLE * 0.77) this.scene.get('UiScene')?.events.emit('danger', true);
   }
 
-  private renderWorld(): void {
-    this.renderSpeedLines();
-    this.waterfallTiles.forEach((waterfall, index) => waterfall.setAlpha(.88 + .08 * Math.sin(this.visualTime * 3 + index)));
-    this.waterfallBlooms.forEach((bloom) => bloom.setAlpha(.62 + .24 * Math.sin(this.visualTime * 4)));
+  private renderWorld(dt = 0): void {
+    this.renderSpeedLines(dt);
     const boatY = this.barge.y ?? this.riverSurfaceY - 24;
-    this.bargeVisual.setPosition(this.bargeX, boatY).setRotation(this.barge.angle);
-    const prow = this.worldPosition(LAYOUT.bargeWidth * .47, 8 + Math.sin(this.visualTime * 8) * 3);
-    this.bowSplash.setPosition(prow.x, prow.y).setRotation(this.barge.angle).setScale(this.worldScale).setAlpha(.58 + Math.sin(this.visualTime * 8) * .25);
-    const surgeActive = this.elapsed < this.surgeUntil;
-    const lungeFlare = Phaser.Math.Clamp(1 - this.lungeElapsed / .82, 0, 1);
-    this.surgeFlame.setVisible(surgeActive || lungeFlare > .01)
-      .setAlpha(Math.max(surgeActive ? .75 + Math.sin(this.visualTime * 20) * .22 : 0, .48 + lungeFlare * .52))
-      .setScale(1 + lungeFlare * .45);
+    const visualAngle = this.barge.angle + this.planingPitch;
+    this.bargeVisual.setPosition(this.bargeX, boatY).setRotation(visualAngle);
+    const boostEnv = this.speedBoost.envelope;
+    const activeBoostRatio = boostRatio(this.speedBoost);
+    const speedFactor = Phaser.Math.Clamp((this.cruiseSpeed - 90) / 220, 0.15, 1.35);
+
+    // Animated stern & bow molten wake ribbons hugging the waterline
+    this.bowWakeRibbon
+      .setPosition(212, 24 + Math.sin(this.visualTime * 8) * 1.5)
+      .setScale(0.9 + speedFactor * 0.2 + boostEnv * 0.25, 0.85 + boostEnv * 0.3)
+      .setAlpha(0.65 + 0.18 * Math.sin(this.visualTime * 9) + boostEnv * 0.22);
+    this.sternWakeRibbon
+      .setPosition(-286, 28)
+      .setScale(0.8 + speedFactor * 0.35 + boostEnv * 0.95, 0.78 + boostEnv * 0.58)
+      .setAlpha(0.4 + speedFactor * 0.2 + boostEnv * 0.4);
+
+    // Multi-layer animated jet plume extending from riveted stern thruster nozzle (local x: -289, y: 7)
+    this.thrusterGraphics.clear();
+    if (!this.gameOver) {
+      const nozzleX = -289;
+      const nozzleY = 7;
+      const flicker = 0.88 + 0.12 * Math.sin(this.visualTime * 42) + 0.08 * Math.cos(this.visualTime * 67);
+      const baseLen = (34 + speedFactor * 48) * (1 + boostEnv * 1.05) * flicker;
+      const halfSpread = (8 + speedFactor * 4 + boostEnv * 6) * (0.94 + 0.06 * Math.sin(this.visualTime * 35));
+
+      // Outer amber-to-orange plasma sheath
+      this.thrusterGraphics.fillStyle(boostEnv > 0.05 ? 0xFF8A1E : 0xFF6B2B, 0.55 + boostEnv * 0.3);
+      this.thrusterGraphics.fillTriangle(nozzleX, nozzleY - halfSpread, nozzleX, nozzleY + halfSpread, nozzleX - baseLen * 1.08, nozzleY);
+
+      // Mid cyan-to-gold high-velocity sheath
+      this.thrusterGraphics.fillStyle(boostEnv > 0.05 ? 0xFFD166 : 0x38BDF8, 0.76 + boostEnv * 0.2);
+      this.thrusterGraphics.fillTriangle(nozzleX, nozzleY - halfSpread * 0.68, nozzleX, nozzleY + halfSpread * 0.68, nozzleX - baseLen * 0.82, nozzleY);
+
+      // White-hot inner core
+      this.thrusterGraphics.fillStyle(0xFFFBEB, 0.95);
+      this.thrusterGraphics.fillTriangle(nozzleX, nozzleY - halfSpread * 0.34, nozzleX, nozzleY + halfSpread * 0.34, nozzleX - baseLen * 0.46, nozzleY);
+
+      // Flickering shock-diamond rings along the plume axis
+      const diamondCount = boostEnv > 0.05 ? 4 : 2;
+      for (let d = 1; d <= diamondCount; d += 1) {
+        const t = d / (diamondCount + 0.8);
+        const dx = nozzleX - baseLen * t * 0.82;
+        const dw = Math.max(2, halfSpread * (1 - t * 0.65) * 0.7);
+        const pulse = 0.55 + 0.45 * Math.sin(this.visualTime * 48 - d * 1.7);
+        this.thrusterGraphics.lineStyle(1.6, boostEnv > 0.05 ? 0xFFFBEB : 0x7DD3FC, pulse * 0.9);
+        this.thrusterGraphics.strokeCircle(dx, nozzleY, dw);
+      }
+
+      // Short spark streaks shooting backward
+      for (let s = 0; s < 4; s += 1) {
+        const phase = ((this.visualTime * 5.2 + s * 0.27) % 1);
+        const sx = nozzleX - baseLen * (0.35 + phase * 0.85);
+        const sy = nozzleY + Math.sin(s * 2.4 + this.visualTime * 16) * halfSpread * 0.55;
+        this.thrusterGraphics.lineStyle(1.5, s % 2 === 0 ? 0xFFE066 : 0xFFFFFF, (1 - phase) * (0.65 + boostEnv * 0.35));
+        this.thrusterGraphics.lineBetween(sx, sy, sx - 12 - boostEnv * 10, sy);
+      }
+    }
+
+    // Dynamic hull details: pulsing furnace vents/portholes, boiler hearth, and diegetic Boost Charge Strip
+    this.hullDynamicGraphics.clear();
+    const boilerHeat = Phaser.Math.Clamp(0.35 + speedFactor * 0.3 + boostEnv * 0.35 + (this.elapsed < this.overdriveUntil ? 0.25 : 0), 0.25, 1);
+    const ventPulse = 0.7 + 0.3 * Math.sin(this.visualTime * (6 + boilerHeat * 8));
+    // Boiler window glow (local x: -203, y: -32)
+    this.hullDynamicGraphics.fillStyle(0xFF6B2B, 0.72 * boilerHeat * ventPulse).fillCircle(-203, -32, 9);
+    this.hullDynamicGraphics.fillStyle(0xFFE066, 0.9 * boilerHeat * ventPulse).fillCircle(-203, -32, 5);
+    // Three side furnace portholes (local x: -99, -27, +45, y: +15)
+    for (let i = 0; i < 3; i += 1) {
+      const px = -99 + i * 72;
+      const pPulse = 0.65 + 0.35 * Math.sin(this.visualTime * 7 + i * 1.1);
+      this.hullDynamicGraphics.fillStyle(0xFF5A00, 0.78 * boilerHeat * pPulse).fillCircle(px, 15, 6.5);
+      this.hullDynamicGraphics.fillStyle(0xFFD166, 0.92 * boilerHeat * pPulse).fillCircle(px, 15, 3.5);
+    }
+    // Diegetic horizontal Boost Charge Strip embedded along side armor band (local x: -136, y: -8, w: 258, h: 5)
+    const stripX = -136, stripY = -8, stripW = 258, stripH = 5;
+    if (activeBoostRatio > 0.005) {
+      const fillW = Math.max(4, stripW * activeBoostRatio);
+      this.hullDynamicGraphics.fillStyle(0x38BDF8, 0.95).fillRect(stripX, stripY, fillW, stripH);
+      this.hullDynamicGraphics.fillStyle(0xFFE066, 0.95).fillRect(stripX + fillW * 0.45, stripY, fillW * 0.55, stripH);
+      this.hullDynamicGraphics.fillStyle(0xFFFFFF, 0.95).fillRect(stripX + Math.max(0, fillW - 4), stripY, 4, stripH);
+    } else {
+      this.hullDynamicGraphics.fillStyle(0x38BDF8, 0.22).fillRect(stripX, stripY + 1, stripW, 3);
+    }
+
     this.bargeVisual.setDepth(3);
     const loadRatio = hullLoadRatio(this.blocks, HULL_CRITICAL_MASS), warning = loadRatio >= HULL_WARNING_RATIO;
     const beaconPosition = this.worldPosition(-LAYOUT.bargeWidth * .34, -17);
@@ -1374,36 +1845,43 @@ export class GameScene extends Phaser.Scene {
       const sprite = this.blockSprites[index];
       sprite.setTexture(isForgedIngot(block) ? `ingot-${block.color}` : `block-${block.color}`)
         .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale * (isForgedIngot(block) ? .72 : 1))
-        .setPosition(position.x, position.y).setRotation(this.barge.angle).setVisible(true);
+        .setPosition(position.x, position.y).setRotation(visualAngle).setVisible(true);
     });
-    const beamStart = LAYOUT.craneY + 136, beamLength = Math.max(0, ghostPosition.y - beamStart);
-    this.laserTile.setPosition(ghostPosition.x, beamStart).setSize(3, beamLength).setTilePosition(0, -this.visualTime * 40).setVisible(beamLength > 0);
+
+    // Crisp aiming laser sightline (#38BDF8 2px dashed at 0.65 alpha, pulsing #FBBF24 on MATCH!)
     this.aimGraphics.clear();
     const bracket = 15 * this.worldScale, bx = ghostPosition.x, by = ghostPosition.y;
-    const laneTop = LAYOUT.craneY + 137;
-    this.aimGraphics.lineStyle(1.5 * this.worldScale, 0x91a6bb, .22);
-    for (let y = laneTop; y < by - 10; y += 13 * this.worldScale) this.aimGraphics.lineBetween(bx, y, bx, Math.min(y + 6 * this.worldScale, by - 10));
+    const laneTop = LAYOUT.craneY + 134;
+    const wouldMatch = dropWouldMatch(this.blocks, targetCol, COLORS.indexOf(this.currentColor as typeof COLORS[number]));
+    const laserColor = wouldMatch ? 0xFBBF24 : 0x38BDF8;
+    const laserAlpha = wouldMatch ? (0.68 + 0.28 * Math.sin(this.visualTime * 10)) : 0.65;
+    this.aimGraphics.lineStyle(2, laserColor, laserAlpha);
+    const dashLen = 8 * this.worldScale;
+    const gapLen = 6 * this.worldScale;
+    const laserBottom = by - 14 * this.worldScale;
+    for (let y = laneTop; y < laserBottom; y += dashLen + gapLen) {
+      this.aimGraphics.lineBetween(bx, y, bx, Math.min(y + dashLen, laserBottom));
+    }
+
     if (!this.firstDeckBlock) {
       const pulse = .55 + .4 * Math.sin(this.visualTime * 4);
-      this.aimGraphics.lineStyle(3, 0x00eaff, pulse).strokeCircle(bx, by, (28 + 4 * Math.sin(this.visualTime * 4)) * this.worldScale);
-      this.aimHint.setPosition(bx, by + 38 * this.worldScale).setAlpha(.7 + .25 * Math.sin(this.visualTime * 4)).setVisible(true);
+      this.aimGraphics.lineStyle(2.5, 0x38BDF8, pulse).strokeCircle(bx, by, (28 + 4 * Math.sin(this.visualTime * 4)) * this.worldScale);
+      this.aimHint.setPosition(bx, by + 38 * this.worldScale).setAlpha(.75 + .25 * Math.sin(this.visualTime * 4)).setVisible(true);
     } else this.aimHint.setVisible(false);
-    this.aimGraphics.lineStyle(3, 0x00eaff, .96);
+    this.aimGraphics.lineStyle(2.5, wouldMatch ? 0xFBBF24 : 0x38BDF8, .95);
     this.aimGraphics.lineBetween(bx - bracket, by - bracket, bx - 4, by - bracket); this.aimGraphics.lineBetween(bx - bracket, by - bracket, bx - bracket, by - 4);
     this.aimGraphics.lineBetween(bx + bracket, by - bracket, bx + 4, by - bracket); this.aimGraphics.lineBetween(bx + bracket, by - bracket, bx + bracket, by - 4);
     this.aimGraphics.lineBetween(bx - bracket, by + bracket, bx - 4, by + bracket); this.aimGraphics.lineBetween(bx - bracket, by + bracket, bx - bracket, by + 4);
     this.aimGraphics.lineBetween(bx + bracket, by + bracket, bx + 4, by + bracket); this.aimGraphics.lineBetween(bx + bracket, by + bracket, bx + bracket, by + 4);
-    this.aimGraphics.fillStyle(0xffe066, .9).fillCircle(bx, by, 2.5 * this.worldScale);
-    const wouldMatch = dropWouldMatch(this.blocks, targetCol, COLORS.indexOf(this.currentColor as typeof COLORS[number]));
+    this.aimGraphics.fillStyle(wouldMatch ? 0xFBBF24 : 0x38BDF8, .95).fillCircle(bx, by, 2.5 * this.worldScale);
     if (wouldMatch) {
       const pulse = .65 + .3 * Math.sin(this.visualTime * 10);
-      this.aimGraphics.lineStyle(5 * this.worldScale, 0xffd45c, pulse).strokeCircle(bx, by, 34 * this.worldScale);
-      this.aimGraphics.lineStyle(2 * this.worldScale, 0xfff9df, .9).strokeCircle(bx, by, 39 * this.worldScale);
-      this.matchText.setPosition(bx, by - 38 * this.worldScale).setAlpha(.78 + .22 * Math.sin(this.visualTime * 10)).setVisible(true);
+      this.aimGraphics.lineStyle(3.5 * this.worldScale, 0xFBBF24, pulse).strokeCircle(bx, by, 34 * this.worldScale);
+      this.matchText.setPosition(bx, by - 38 * this.worldScale).setAlpha(.8 + .2 * Math.sin(this.visualTime * 10)).setVisible(true);
     } else this.matchText.setVisible(false);
     this.ghostSprite.setTexture(`ghost-block-${this.currentColor}`).clearTint()
       .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(ghostPosition.x, ghostPosition.y)
-      .setRotation(this.barge.angle).setAlpha(.38).setVisible(true);
+      .setRotation(visualAngle).setAlpha(.38).setVisible(true);
     if (this.weldPrompt?.active) {
       const cluster = findWeldClusters(this.blocks)[0];
       if (cluster) {
@@ -1429,11 +1907,10 @@ export class GameScene extends Phaser.Scene {
           ? this.worldPosition(cellCenterX(midCol), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * block.row)
           : this.worldPosition(cellCenterX(block.col), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * midRow);
         const seam = this.weldSeams[seamCount++];
-        seam.setPosition(center.x, center.y).setRotation(this.barge.angle + (horizontal ? Math.PI / 2 : 0))
+        seam.setPosition(center.x, center.y).setRotation(visualAngle + (horizontal ? Math.PI / 2 : 0))
           .setDisplaySize((horizontal ? BLOCK_HEIGHT : BLOCK_WIDTH) * this.worldScale * .78, 8 * this.worldScale)
           .setAlpha(pulse).setVisible(true);
         const p1 = this.worldBlockPosition(block), p2 = this.worldBlockPosition(next);
-        const dx = p2.x - p1.x, dy = p2.y - p1.y;
         const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
         const jitter = Math.sin(this.visualTime * 47 + seamCount * 3) * 8;
         this.plasmaGraphics.lineStyle(4, 0xffffff, .95).lineBetween(p1.x, p1.y, mx + jitter, my - jitter);
@@ -1443,7 +1920,8 @@ export class GameScene extends Phaser.Scene {
     for (let index = seamCount; index < this.weldSeams.length; index += 1) this.weldSeams[index].setVisible(false);
     this.lavaTile.setDepth(2);
   }  private worldPosition(localX: number, localY: number): { x: number; y: number } {
-    const cos = Math.cos(this.barge.angle), sin = Math.sin(this.barge.angle);
+    const visualAngle = this.barge.angle + this.planingPitch;
+    const cos = Math.cos(visualAngle), sin = Math.sin(visualAngle);
     const pivotY = this.bargeVisual?.y ?? BARGE_CENTER_Y;
     return { x: this.bargeX + (localX * cos - localY * sin) * this.worldScale, y: pivotY + (localX * sin + localY * cos) * this.worldScale };
   }
