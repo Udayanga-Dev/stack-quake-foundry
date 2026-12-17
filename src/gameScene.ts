@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
-import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_SURGE_LUNGE_PX, BOAT_SURGE_RECOVERY_SECONDS, BOAT_WAVE_SURGE_PX, BRIDGE_RECOIL_PX, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FIRST_SLAG_GATE_DISTANCE, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_GATE_SAFE_MAX, PORT_GATE_SAFE_MIN, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, SLAG_GATE_INTERVAL, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_SURGE_LUNGE_PX, BOAT_SURGE_RECOVERY_SECONDS, BOAT_WAVE_SURGE_PX, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { audio } from './audio';
-import { applyLandingImpulse, cellCenterX, dropWouldMatch, findWeldClusters, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, weldBlocks } from './physics';
+import { applyLandingImpulse, cellCenterX, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
@@ -47,13 +47,17 @@ export class GameScene extends Phaser.Scene {
   private rescuePrompt = false;
   private rescuePromptShown = false;
   private retries = 0;
-  private nextGateAt = SLAG_GATE_INTERVAL;
   private nextPortAt = PORT_INTERVAL;
+  private lastBridgeLeg = -1;
   private gateX = -1000;
   private gateClearance = 6;
   private harborX = -1000;
   private activePortNumber = 0;
   private portHarvested = false;
+  private portFlashIntensity = 0;
+  private portAheadBadge?: Phaser.GameObjects.Container;
+  private portAheadText?: Phaser.GameObjects.Text;
+  private activePopups: Array<{ text: Phaser.GameObjects.Text; y: number }> = [];
   private viewportWidth = GAME_WIDTH;
   private viewportHeight = GAME_HEIGHT;
   private riverSurfaceY: number = LAYOUT.lavaY;
@@ -145,8 +149,8 @@ export class GameScene extends Phaser.Scene {
     this.boatSurge = { offset: 0, velocity: 0 }; this.lungeElapsed = Number.POSITIVE_INFINITY;
     this.lavaSparkClock = 0; this.bowDropletClock = 0;
     this.score = 0; this.totalWelds = 0; this.keyHintsAlpha = .76; this.combo = 1; this.overdriveUntil = 0;
-    this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.rescuePromptShown = false; this.nextGateAt = FIRST_SLAG_GATE_DISTANCE; this.nextPortAt = PORT_INTERVAL; this.gateX = -1000;
-    this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false;
+    this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.rescuePromptShown = false; this.nextPortAt = PORT_INTERVAL; this.lastBridgeLeg = -1; this.gateX = -1000;
+    this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false; this.portFlashIntensity = 0; this.activePopups = [];
     this.buoyancy = PHYSICS.buoyancy; this.centerPull = PHYSICS.centerPull; this.cooldownScale = 1;
     this.revived = false; this.doubledScore = false; this.aimX = BARGE_CENTER_X + CELL_SIZE / 2; this.aimTargetX = this.aimX; this.craneX = this.aimX;
     this.heldAimDirection = 0; this.keyRepeatClock = 0; this.bufferedDropUntil = 0;
@@ -213,7 +217,19 @@ export class GameScene extends Phaser.Scene {
     this.weldSeams = Array.from({ length: 48 }, () => this.add.image(-1000, -1000, 'weld-seam').setBlendMode(Phaser.BlendModes.ADD).setDepth(8).setVisible(false));
     this.deliveryPort = this.add.graphics().setPosition(-1000, 0).setDepth(5).setVisible(false);
     this.deliveryBeam = this.add.graphics().setDepth(7).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
-    this.portLabel = this.add.text(-1000, 0, 'SMELTER PORT', { fontFamily: 'sans-serif', fontSize: '15px', color: '#FFE7A3', fontStyle: 'bold', stroke: '#111722', strokeThickness: 4, backgroundColor: '#1B2230', padding: { x: 10, y: 5 } }).setOrigin(.5).setDepth(7).setVisible(false);
+    this.portLabel = this.add.text(-1000, 0, 'SMELTER PORT · HARBOR', {
+      fontFamily: 'sans-serif', fontSize: '15px', color: '#FFF4C2', fontStyle: 'bold',
+      stroke: '#061422', strokeThickness: 4, backgroundColor: '#081C2E', padding: { x: 12, y: 5 },
+    }).setOrigin(.5).setDepth(7).setVisible(false);
+    this.portAheadBadge = this.add.container(GAME_WIDTH - 18, LAYOUT.lavaY - 44).setDepth(25).setVisible(false);
+    const badgeBg = this.add.graphics();
+    badgeBg.fillStyle(0x071829, .92).fillRoundedRect(-146, -16, 146, 32, 8);
+    badgeBg.lineStyle(2, 0x00e5ff, .95).strokeRoundedRect(-146, -16, 146, 32, 8);
+    badgeBg.lineStyle(1, 0xffe066, .8).strokeRoundedRect(-143, -13, 140, 26, 6);
+    this.portAheadText = this.add.text(-73, 0, 'PORT AHEAD ▶', {
+      fontFamily: 'sans-serif', fontSize: '13px', color: '#7DF9FF', fontStyle: 'bold', stroke: '#040B14', strokeThickness: 3,
+    }).setOrigin(.5);
+    this.portAheadBadge.add([badgeBg, this.portAheadText]);
     if (!this.textures.exists('foundry-spark')) {
       const spark = this.make.graphics({ x: 0, y: 0 });
       spark.fillStyle(0xffffff, 1).fillCircle(4, 4, 4); spark.generateTexture('foundry-spark', 8, 8); spark.destroy();
@@ -305,15 +321,22 @@ export class GameScene extends Phaser.Scene {
     this.railTile = this.add.tileSprite(-128, 78, this.viewportWidth + 256, 20, 'gantry-rail').setOrigin(0).setDepth(4);
   }
   private gateHalfWidth(): number { return Math.min(510, this.viewportWidth * .48) + 20; }
+  private bridgeUndersideY(): number {
+    // Anchored strictly to the static riverbed baseline; never coupled to boat draft or wave heave.
+    return fixedBridgeUndersideY(this.riverSurfaceY, this.gateClearance, BRIDGE_BASE_DECK_OFFSET, BLOCK_ROW_STEP, this.worldScale);
+  }
   private drawGroundedGate(): void {
     const g = this.gateVisual; g.clear().setPosition(this.gateX, 0);
     const half = Math.min(510, this.viewportWidth * .48);
-    const beamY = (this.barge.y ?? this.riverSurfaceY - 24) + LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - this.gateClearance * BLOCK_ROW_STEP;
-    const riverY = this.riverSurfaceY, pierX = half * .68;
+    const baseLavaSurfaceY = this.riverSurfaceY;
+    const beamY = this.bridgeUndersideY();
+    const pierBottomY = fixedPierBottomY(baseLavaSurfaceY, BRIDGE_PIER_BED_DEPTH);
+    const pierHeight = Math.max(40, pierBottomY - (beamY - 5));
+    const pierX = half * .68;
     for (const x of [-pierX, pierX]) {
-      g.fillStyle(0x111923, 1).fillRect(x - 22, beamY - 5, 44, riverY - beamY + 35);
-      g.fillStyle(0x46566b, 1).fillRect(x - 15, beamY, 8, riverY - beamY + 22);
-      g.lineStyle(2, 0x8998a8, .95).strokeRect(x - 22, beamY - 5, 44, riverY - beamY + 35);
+      g.fillStyle(0x111923, 1).fillRect(x - 22, beamY - 5, 44, pierHeight);
+      g.fillStyle(0x46566b, 1).fillRect(x - 15, beamY, 8, Math.max(20, pierHeight - 8));
+      g.lineStyle(2, 0x8998a8, .95).strokeRect(x - 22, beamY - 5, 44, pierHeight);
       g.fillStyle(0xff3428, .94).fillCircle(x, beamY + 25, 8);
       g.fillStyle(0xffb24d, 1).fillCircle(x, beamY + 25, 3);
     }
@@ -332,34 +355,82 @@ export class GameScene extends Phaser.Scene {
   private drawSmelterHarbor(): void {
     if (!this.deliveryPort) return;
     const g = this.deliveryPort.clear().setPosition(this.harborX, 0);
-    const top = this.riverSurfaceY - 550, pierX = Math.min(260, this.viewportWidth * .29);
-    // Riveted iron gantry, induction coils, and nine clear block rows over the barge.
+    const baseLavaSurfaceY = this.riverSurfaceY;
+    const top = baseLavaSurfaceY - 550;
+    const pierBottomY = fixedPierBottomY(baseLavaSurfaceY, BRIDGE_PIER_BED_DEPTH);
+    const pierX = Math.min(260, this.viewportWidth * .29);
+    const outerPierHeight = Math.max(80, pierBottomY - (top + 34));
+    const innerPierHeight = Math.max(80, pierBottomY - (top + 42));
+    const cyanPulse = .55 + .45 * Math.sin(this.visualTime * 6);
+    const goldPulse = .55 + .45 * Math.cos(this.visualTime * 6);
+
+    // Steel pilings anchored deep into the lava bed with alternating cyan & gold harbor docking strip lights.
     for (const x of [-pierX, pierX]) {
-      g.fillStyle(0x111722, 1).fillRoundedRect(x - 31, top + 34, 62, this.riverSurfaceY - top - 24, 8);
-      g.fillStyle(0x1b2230, 1).fillRect(x - 25, top + 42, 50, this.riverSurfaceY - top - 42);
-      g.lineStyle(3, 0x334155, 1).strokeRect(x - 31, top + 34, 62, this.riverSurfaceY - top - 24);
-      g.lineStyle(2, 0x64748b, .9).lineBetween(x - 21, top + 46, x - 21, this.riverSurfaceY - 8);
-      for (let y = this.riverSurfaceY - 42; y < this.riverSurfaceY - 12; y += 14) {
-        g.fillStyle((Math.floor(y / 14) % 2) ? 0xf59e0b : 0x111722, .95).fillRect(x - 25, y, 50, 7);
+      g.fillStyle(0x111722, 1).fillRoundedRect(x - 31, top + 34, 62, outerPierHeight, 8);
+      g.fillStyle(0x1b2230, 1).fillRect(x - 25, top + 42, 50, innerPierHeight);
+      g.lineStyle(3, 0x334155, 1).strokeRect(x - 31, top + 34, 62, outerPierHeight);
+      g.lineStyle(2, 0x00b4d8, .55 + .25 * cyanPulse).lineBetween(x - 21, top + 46, x - 21, pierBottomY - 6);
+      g.lineStyle(2, 0x00b4d8, .35 + .2 * cyanPulse).lineBetween(x + 21, top + 46, x + 21, pierBottomY - 6);
+
+      let stripIndex = 0;
+      for (let y = top + 76; y < baseLavaSurfaceY - 22; y += 34) {
+        const isCyan = stripIndex % 2 === 0;
+        const wave = .42 + .58 * (.5 + .5 * Math.sin(this.visualTime * 7 - stripIndex * .85));
+        const podColor = isCyan ? 0x00e5ff : 0xffe066;
+        g.fillStyle(0x09111c, .96).fillRoundedRect(x - 10, y - 8, 20, 16, 4);
+        g.fillStyle(podColor, .25 * wave).fillCircle(x, y, 13);
+        g.fillStyle(podColor, .85 * wave).fillRoundedRect(x - 7, y - 4, 14, 8, 3);
+        g.fillStyle(0xffffff, .9 * wave).fillRect(x - 4, y - 1.5, 8, 3);
+        stripIndex += 1;
+      }
+
+      for (let y = baseLavaSurfaceY - 42; y < baseLavaSurfaceY - 12; y += 14) {
+        g.fillStyle((Math.floor(y / 14) % 2) ? 0x00e5ff : 0xf59e0b, .95).fillRect(x - 25, y, 50, 7);
       }
       g.fillStyle(0x334155, 1).fillRoundedRect(x - 40, top + 16, 80, 32, 6);
-      g.lineStyle(3, 0x64748b, 1).strokeRoundedRect(x - 40, top + 16, 80, 32, 6);
-      g.fillStyle(0xffe066, .2).fillEllipse(x, this.riverSurfaceY - 13, 112, 34);
-      g.fillStyle(0x1b2230, 1).fillRoundedRect(x - 20, this.riverSurfaceY - 108, 40, 76, 6);
-      g.lineStyle(3, 0xf59e0b, .95).strokeRoundedRect(x - 20, this.riverSurfaceY - 108, 40, 76, 6);
-      g.fillStyle(0xffd166, .95).fillRoundedRect(x - 13, this.riverSurfaceY - 98, 26, 11, 3);
-      g.fillStyle(0xffd166, .98).fillCircle(x, top + 83, 12).fillStyle(0xfff9df, 1).fillCircle(x, top + 83, 4);
-      for (const boltY of [top + 43, top + 69, this.riverSurfaceY - 16]) g.fillStyle(0xcbd5e1, .95).fillCircle(x - 27, boltY, 2).fillCircle(x + 27, boltY, 2);
+      g.lineStyle(3, 0x00b4d8, .9).strokeRoundedRect(x - 40, top + 16, 80, 32, 6);
+      g.fillStyle(0x00e5ff, .22 + .1 * cyanPulse).fillEllipse(x, baseLavaSurfaceY - 10, 120, 36);
+      g.fillStyle(0xffe066, .2).fillEllipse(x, baseLavaSurfaceY - 14, 92, 26);
+      g.fillStyle(0x1b2230, 1).fillRoundedRect(x - 20, baseLavaSurfaceY - 108, 40, 76, 6);
+      g.lineStyle(3, 0x00e5ff, .9).strokeRoundedRect(x - 20, baseLavaSurfaceY - 108, 40, 76, 6);
+      g.fillStyle(0xffd166, .95).fillRoundedRect(x - 13, baseLavaSurfaceY - 98, 26, 11, 3);
+      g.fillStyle(0x00e5ff, .98).fillCircle(x, top + 83, 12).fillStyle(0xfff9df, 1).fillCircle(x, top + 83, 4);
+      for (const boltY of [top + 43, top + 69, baseLavaSurfaceY - 16]) g.fillStyle(0xcbd5e1, .95).fillCircle(x - 27, boltY, 2).fillCircle(x + 27, boltY, 2);
     }
+
+    // Animated cyan-and-gold arch beacon crown above the harbor gantry.
+    g.fillStyle(0x0b1624, 1).fillRoundedRect(-96, top - 24, 192, 34, { tl: 16, tr: 16, bl: 0, br: 0 });
+    g.lineStyle(3, 0x00e5ff, .85 + .15 * cyanPulse).strokeRoundedRect(-96, top - 24, 192, 34, { tl: 16, tr: 16, bl: 0, br: 0 });
+    g.lineStyle(2, 0xffe066, .8 + .2 * goldPulse).strokeRoundedRect(-88, top - 19, 176, 26, { tl: 12, tr: 12, bl: 0, br: 0 });
+    g.fillStyle(0x00e5ff, .25 + .25 * cyanPulse).fillCircle(0, top - 14, 24);
+    g.fillStyle(0xffe066, .75 + .25 * goldPulse).fillCircle(0, top - 14, 11);
+    g.fillStyle(0xffffff, .95).fillCircle(0, top - 14, 5);
+    for (const bx of [-pierX * .55, -58, 58, pierX * .55]) {
+      const alt = bx < 0 ? cyanPulse : goldPulse;
+      g.fillStyle(0x111722, 1).fillRect(bx - 6, top - 16, 12, 24);
+      g.fillStyle(0x00e5ff, .35 + .4 * alt).fillCircle(bx, top - 16, 11);
+      g.fillStyle(0xffe066, .85 * alt).fillCircle(bx, top - 16, 5);
+    }
+
+    // Overhead crossbeam + backlit illuminated SMELTER PORT · HARBOR marquee plate.
     g.fillStyle(0x111722, 1).fillRoundedRect(-pierX - 8, top + 8, pierX * 2 + 16, 55, 7);
     g.fillStyle(0x1b2230, 1).fillRect(-pierX + 4, top + 14, pierX * 2 - 8, 40);
     g.lineStyle(5, 0x334155, 1).strokeRoundedRect(-pierX - 8, top + 8, pierX * 2 + 16, 55, 7);
+    g.lineStyle(3, 0x00e5ff, .9).lineBetween(-pierX + 15, top + 12, pierX - 15, top + 12);
     g.lineStyle(3, 0xf59e0b, 1).lineBetween(-pierX + 15, top + 58, pierX - 15, top + 58);
-    for (let x = -pierX + 12; x <= pierX - 12; x += 32) g.fillStyle(0xcbd5e1, .95).fillCircle(x, top + 35, 2.5);
-    // Gentle cyan and gold harvest light stays below the roof, above the deck.
-    for (const x of [-pierX * .6, 0, pierX * .6]) {
-      g.fillStyle(0x00b4d8, .045 + .015 * Math.sin(this.visualTime * 4)).fillTriangle(x - 14, top + 72, x + 14, top + 72, x + 28, this.riverSurfaceY - 70);
-      g.fillStyle(0xffd166, .075).fillTriangle(x - 5, top + 72, x + 5, top + 72, x + 12, this.riverSurfaceY - 70);
+    g.fillStyle(0x00e5ff, .12 + .08 * cyanPulse).fillRoundedRect(-132, top + 14, 264, 42, 8);
+    g.fillStyle(0x071829, .98).fillRoundedRect(-124, top + 18, 248, 34, 6);
+    g.lineStyle(2.5, 0x00e5ff, .95).strokeRoundedRect(-124, top + 18, 248, 34, 6);
+    g.lineStyle(1.5, 0xffe066, .9).strokeRoundedRect(-120, top + 21, 240, 28, 4);
+    for (let x = -pierX + 12; x <= pierX - 12; x += 32) {
+      if (Math.abs(x) > 128) g.fillStyle(0xcbd5e1, .95).fillCircle(x, top + 35, 2.5);
+    }
+
+    // Overhead induction coils illuminating the vertical harvest spotlight.
+    for (const coilX of [-pierX * .5, 0, pierX * .5]) {
+      g.fillStyle(0x0b1624, 1).fillRoundedRect(coilX - 24, top + 58, 48, 12, 4);
+      g.fillStyle(0x00e5ff, .7 + .3 * cyanPulse).fillRoundedRect(coilX - 18, top + 62, 36, 5, 2);
+      g.fillStyle(0xffe066, .8 + .2 * goldPulse).fillCircle(coilX, top + 66, 5);
     }
   }
   private createCraftTextures(): void {
@@ -574,7 +645,9 @@ export class GameScene extends Phaser.Scene {
     this.hammer?.setPosition(this.craneX, LAYOUT.hammerY).setScale(Math.min(1, width / 900));
     this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], 112).setAlpha(this.keyHintsAlpha));
     this.crane?.setY(LAYOUT.craneY);
-    if (this.gateVisual?.active && this.gateX >= -this.gateHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawGroundedGate();
+    this.portAheadBadge?.setPosition(width - 18, riverY - 44);
+    if (this.gateVisual?.visible && this.gateX >= -this.gateHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawGroundedGate();
+    if (this.deliveryPort?.visible && this.harborX >= -this.harborHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawSmelterHarbor();
     this.cameras.main.setViewport(0, 0, width, height);
   }
   private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
@@ -720,7 +793,7 @@ export class GameScene extends Phaser.Scene {
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
       const callout = result.clusters.length >= 3 ? 'TRIPLE FORGE!' : result.clusters.length === 2 ? 'DOUBLE WELD!' : 'LOAD LIGHTENED!';
-      this.scene.get('UiScene')?.events.emit('spectacle', callout);
+      this.showRewardPopup(callout, '#FFE7A3');
       for (const _cluster of result.clusters) {
         this.totalWelds += 1;
         if (this.totalWelds > 0 && this.totalWelds % 5 === 0) this.activateOverdrive();
@@ -729,10 +802,14 @@ export class GameScene extends Phaser.Scene {
       this.score += scoreGain;
       this.surgeUntil = this.elapsed + SURGE_SECONDS;
       this.triggerBoatSurge();
-      this.distanceMeters += SURGE_DISTANCE;
+      // Prevent a weld surge from teleporting past an unvisited Smelter Port.
+      const surgeTarget = this.distanceMeters + SURGE_DISTANCE;
+      this.distanceMeters = !this.portHarvested && !this.deliveryPort?.visible && this.distanceMeters < this.nextPortAt - 2
+        ? Math.min(surgeTarget, this.nextPortAt - 2)
+        : surgeTarget;
       this.blocks.forEach((block) => { block.row = Math.max(0, Math.floor(block.row * 0.78)); });
       this.settleAndRecount();
-      this.scene.get('UiScene')?.events.emit('scorePopup', scoreGain, this.combo);
+      this.showRewardPopup(`+${scoreGain} · COMBO x${this.combo}`, '#FFF3B0');
       this.combo = Math.min(10, this.combo + 1); this.barge.angularVelocity -= PHYSICS.smashImpulse * this.barge.angle;
       audio.weld(this.combo); this.events.emit('weld', result.blocksWelded);
       this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), this.bargeX, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale - BLOCK_ROW_STEP * this.worldScale);
@@ -747,7 +824,7 @@ export class GameScene extends Phaser.Scene {
     this.blocks.forEach((block) => { block.row = Math.max(0, block.row - 1); }); this.settleAndRecount();
     this.steamEmitter.explode(34, this.bargeX, this.bargeVisual.y - 8);
     audio.overdrive();
-    this.scene.get('UiScene')?.events.emit('overdrive');
+    this.showRewardPopup('BOILER OVERDRIVE · 2X POWER', '#7DF9FF');
   }
 
   private async revive(): Promise<void> {
@@ -792,6 +869,8 @@ export class GameScene extends Phaser.Scene {
     this.barge.angle = 0; this.barge.angularVelocity = 0; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
     this.blocks = []; this.debrisBodies.forEach(({ sprite }) => sprite.setVisible(false)); this.debrisBodies = [];
     this.dropInProgress = false; this.bufferedDropUntil = 0; this.distanceMeters = 0; this.score = 0; this.combo = 1;
+    this.lastBridgeLeg = -1; this.portFlashIntensity = 0; this.portAheadBadge?.setVisible(false);
+    this.activePopups.forEach(({ text }) => text.destroy()); this.activePopups = [];
     this.scene.get('UiScene')?.events.emit('reset');
     this.retries += 1;
     this.tweens.killAll(); this.time.removeAllEvents(); this.sparkEmitter?.stop(); this.sparkEmitter?.killAll(); this.emberEmitter?.stop(); this.emberEmitter?.killAll(); this.steamEmitter?.stop(); this.steamEmitter?.killAll();
@@ -801,6 +880,7 @@ export class GameScene extends Phaser.Scene {
   private finishRun(reason: FailureReason = 'stack'): void {
     if (this.gameOver) return;
     this.gameOver = true; this.sinking = true; this.currentFailure = reason;
+    this.portAheadBadge?.setVisible(false);
     if (Math.abs(this.barge.angle) >= TIP_ANGLE) this.releaseDeckBlocks();
     gameplayStop(); audio.fail(); this.best = Math.max(this.best, this.score);
     try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* best score remains available for this run */ }
@@ -860,7 +940,7 @@ export class GameScene extends Phaser.Scene {
     this.score += 250; this.blocks.forEach((block) => { block.mass *= .9; });
     this.triggerBoatSurge();
     this.sparkEmitter.explode(24, x, y); audio.overdrive();
-    this.scene.get('UiScene')?.events.emit('spectacle', '+250 MAGMA BOOST!  LOAD VENTED');
+    this.showRewardPopup('+250 MAGMA BOOST!  LOAD VENTED', '#7DF9FF');
     this.emitHud(); return true;
   }
   private triggerBoatSurge(): void {
@@ -934,23 +1014,50 @@ export class GameScene extends Phaser.Scene {
       else if (orb.x < -13 - ENVIRONMENT_OFFSCREEN_BUFFER) { orb.sprite.destroy(); this.thermalOrbs.splice(i, 1); }
     }
   }
+  private activeBridgeRightEdge(): number {
+    return this.gateVisual.visible ? this.gateX + this.gateHalfWidth() : Number.NEGATIVE_INFINITY;
+  }
+  private activePortRightEdge(): number {
+    return this.deliveryPort?.visible ? this.harborX + this.harborHalfWidth() : Number.NEGATIVE_INFINITY;
+  }
+  private isBridgeActiveOnScreen(): boolean {
+    return Boolean(this.gateVisual.visible && this.activeBridgeRightEdge() >= -LANDMARK_OFFSCREEN_EXIT_PX);
+  }
+  private isPortActiveOnScreen(): boolean {
+    return Boolean(this.deliveryPort?.visible && this.activePortRightEdge() >= -LANDMARK_OFFSCREEN_EXIT_PX);
+  }
   private advanceGate(delta: number): void {
     const gateMargin = this.gateHalfWidth() + ENVIRONMENT_OFFSCREEN_BUFFER;
-    while (this.distanceMeters >= this.nextGateAt) {
-      const legProgress = this.distanceMeters % PORT_INTERVAL;
-      if (legProgress > PORT_GATE_SAFE_MIN && legProgress < PORT_GATE_SAFE_MAX) break;
-      this.nextGateAt = this.nextSafeGateAfter(this.nextGateAt);
-    }
-    if (this.distanceMeters >= this.nextGateAt && this.gateX < -gateMargin) {
-      this.gateClearance = this.nextGateAt < PORT_INTERVAL ? 6 : 5;
+    const currentLeg = Math.max(0, Math.round(this.nextPortAt / PORT_INTERVAL) - 1);
+    const legStart = currentLeg * PORT_INTERVAL;
+    const legProgressMeters = this.distanceMeters - legStart;
+    const distToNextPort = this.nextPortAt - this.distanceMeters;
+    const bridgeTravelToBargeMeters = (this.viewportWidth + gateMargin - this.bargeX) / ENV_PX_PER_METER;
+    const minSpawnProgress = currentLeg === 0
+      ? BRIDGE_LEG_MIN_METERS
+      : Phaser.Math.Clamp(BRIDGE_POST_PORT_CLEARANCE_METERS - bridgeTravelToBargeMeters, BRIDGE_LEG_MIN_METERS, BRIDGE_LEG_MAX_METERS);
+
+    if (legProgressMeters > BRIDGE_SPAWN_MAX_LEG_PROGRESS || distToNextPort < BRIDGE_PORT_EXIT_CLEARANCE_METERS) {
+      // Speed surges near a port suppress any pending bridge spawn for this leg.
+      this.lastBridgeLeg = Math.max(this.lastBridgeLeg, currentLeg);
+    } else if (
+      this.lastBridgeLeg < currentLeg &&
+      !this.isPortActiveOnScreen() &&
+      !this.gateVisual.visible &&
+      this.gateX < -gateMargin &&
+      legProgressMeters >= minSpawnProgress &&
+      legProgressMeters <= BRIDGE_LEG_MAX_METERS
+    ) {
+      this.lastBridgeLeg = currentLeg;
+      this.gateClearance = currentLeg === 0 ? 6 : 5;
       this.gateX = this.viewportWidth + gateMargin;
-      this.nextGateAt = this.nextSafeGateAfter(this.nextGateAt);
       this.gateVisual.setVisible(true); this.gateClearanceLabel.setVisible(true);
     }
-    if (this.gateX >= -gateMargin) {
+
+    if (this.gateVisual.visible && this.gateX >= -gateMargin) {
       this.gateX -= this.cruiseSpeed * delta * ENVIRONMENT_SCROLL_FACTOR;
       this.drawGroundedGate();
-      const remaining = Math.max(0, (this.gateX - this.bargeX) / (this.cruiseSpeed * ENVIRONMENT_SCROLL_FACTOR) * this.cruiseSpeed * .12);
+      const remaining = Math.max(0, (this.gateX - this.bargeX) / ENV_PX_PER_METER);
       this.scene.get('UiScene')?.events.emit('gate', this.gateClearance, remaining);
       if (this.gateX <= this.bargeX && this.gateX > this.bargeX - 40) {
         const height = Math.max(0, ...this.blocks.filter((block) => !isForgedIngot(block)).map((block) => block.row + 1));
@@ -971,7 +1078,7 @@ export class GameScene extends Phaser.Scene {
           this.speedDipUntil = this.elapsed + .85;
           this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 55);
           this.spawnLavaSplash(this.bargeX, this.riverSurfaceY - 8, 14);
-          this.scene.get('UiScene')?.events.emit('gateHit', cut);
+          this.showRewardPopup(`BRIDGE STRUCK · ${cut} CRATES LOST`, '#FDA4AF');
         }
       }
       if (this.gateX < -gateMargin) {
@@ -979,43 +1086,129 @@ export class GameScene extends Phaser.Scene {
       }
     }
   }
-  private nextSafeGateAfter(distance: number): number {
-    const leg = Math.floor(distance / PORT_INTERVAL);
-    const safeOffset = Phaser.Math.Clamp(FIRST_SLAG_GATE_DISTANCE % PORT_INTERVAL, PORT_GATE_SAFE_MIN + 1, PORT_GATE_SAFE_MAX - 1);
-    let candidate = leg * PORT_INTERVAL + safeOffset;
-    if (candidate <= distance) candidate += PORT_INTERVAL;
-    return candidate;
+  private drawVolumetricHarvestSpotlight(): void {
+    if (!this.deliveryBeam) return;
+    const beam = this.deliveryBeam.clear().setPosition(0, 0);
+    const baseLavaSurfaceY = this.riverSurfaceY;
+    const coilY = baseLavaSurfaceY - 486;
+    const floorY = baseLavaSurfaceY + 8;
+    const pierX = Math.min(260, this.viewportWidth * .29);
+    const pulse = .5 + .5 * Math.sin(this.visualTime * 3.6);
+    const flashBoost = this.portFlashIntensity;
+    const curtainHalfTop = pierX * .64;
+    const curtainHalfBottom = pierX * .82;
+    const steps = 6;
+    for (let step = 0; step < steps; step += 1) {
+      const t0 = step / steps;
+      const t1 = (step + 1) / steps;
+      const y0 = Phaser.Math.Linear(coilY, floorY, t0);
+      const y1 = Phaser.Math.Linear(coilY, floorY, t1);
+      const w0 = Phaser.Math.Linear(curtainHalfTop, curtainHalfBottom, t0);
+      const w1 = Phaser.Math.Linear(curtainHalfTop, curtainHalfBottom, t1);
+      const fade = (1 - t0 * .62) * (.038 + .018 * pulse + .16 * flashBoost);
+      beam.fillStyle(0x00d8ff, fade).fillPoints([
+        { x: this.harborX - w0, y: y0 },
+        { x: this.harborX + w0, y: y0 },
+        { x: this.harborX + w1, y: y1 },
+        { x: this.harborX - w1, y: y1 },
+      ], true);
+    }
+    for (const offset of [-pierX * .5, 0, pierX * .5]) {
+      const x = this.harborX + offset;
+      const cyanAlpha = .065 + .025 * Math.sin(this.visualTime * 4.5 + offset * .02) + .22 * flashBoost;
+      const goldAlpha = .055 + .02 * Math.cos(this.visualTime * 4.5 + offset * .02) + .18 * flashBoost;
+      beam.fillStyle(0x00e5ff, cyanAlpha).fillPoints([
+        { x: x - 22, y: coilY },
+        { x: x + 22, y: coilY },
+        { x: x + 46, y: floorY },
+        { x: x - 46, y: floorY },
+      ], true);
+      beam.fillStyle(0xffe066, goldAlpha).fillPoints([
+        { x: x - 8, y: coilY },
+        { x: x + 8, y: coilY },
+        { x: x + 22, y: floorY },
+        { x: x - 22, y: floorY },
+      ], true);
+    }
   }
   private advanceSmelterHarbor(delta: number): void {
     const harborMargin = this.harborHalfWidth() + ENVIRONMENT_OFFSCREEN_BUFFER;
-    const approachDistance = (this.viewportWidth + harborMargin - this.bargeX) * .12 / ENVIRONMENT_SCROLL_FACTOR;
-    if (!this.deliveryPort?.visible && this.distanceMeters >= this.nextPortAt - approachDistance) {
-      this.activePortNumber = Math.round(this.nextPortAt / PORT_INTERVAL);
-      this.harborX = this.viewportWidth + harborMargin;
-      this.portHarvested = false;
-      this.deliveryPort?.setVisible(true); this.deliveryBeam?.setVisible(true); this.portLabel.setVisible(true);
+    const approachDistance = (this.viewportWidth + harborMargin - this.bargeX) / ENV_PX_PER_METER;
+    const distToPort = this.nextPortAt - this.distanceMeters;
+    const portOffscreenRight = !this.deliveryPort?.visible || this.harborX - this.harborHalfWidth() > this.viewportWidth;
+    const showPortAhead = this.started && !this.gameOver && !this.portHarvested && distToPort <= PORT_AHEAD_ALERT_METERS && distToPort > -20 && portOffscreenRight;
+    this.portAheadBadge?.setVisible(showPortAhead);
+    if (showPortAhead && this.portAheadBadge) {
+      const pulse = .72 + .28 * Math.sin(this.visualTime * 7);
+      this.portAheadBadge.setPosition(this.viewportWidth - 18, this.riverSurfaceY - 44).setAlpha(pulse).setScale(1 + .035 * Math.sin(this.visualTime * 7));
+    }
+
+    if (!this.deliveryPort?.visible && distToPort <= approachDistance) {
+      const currentLeg = Math.max(0, Math.round(this.nextPortAt / PORT_INTERVAL) - 1);
+      this.lastBridgeLeg = Math.max(this.lastBridgeLeg, currentLeg);
+      if (!this.isBridgeActiveOnScreen()) {
+        const exactHarborX = this.bargeX + Math.max(0, distToPort) * ENV_PX_PER_METER;
+        this.activePortNumber = Math.round(this.nextPortAt / PORT_INTERVAL);
+        this.harborX = Math.max(this.viewportWidth + harborMargin, exactHarborX);
+        this.portHarvested = false;
+        this.deliveryPort?.setVisible(true); this.deliveryBeam?.setVisible(true); this.portLabel.setVisible(true);
+      }
     }
     if (!this.deliveryPort?.visible) return;
     this.harborX -= this.cruiseSpeed * delta * ENVIRONMENT_SCROLL_FACTOR;
     this.drawSmelterHarbor();
-    this.portLabel.setPosition(this.harborX, this.riverSurfaceY - 515);
-    if (this.deliveryBeam) {
-      const beam = this.deliveryBeam.clear().setPosition(0, 0);
-      for (const offset of [-150, -75, 0, 75, 150]) {
-        const x = this.harborX + offset;
-        beam.fillStyle(0x00d2ff, .055).fillTriangle(x - 13, this.riverSurfaceY - 478, x + 13, this.riverSurfaceY - 478, x + 26, this.riverSurfaceY - 70);
-        beam.fillStyle(0xffe066, .055).fillTriangle(x - 4, this.riverSurfaceY - 478, x + 4, this.riverSurfaceY - 478, x + 13, this.riverSurfaceY - 70);
-      }
-    }
+    this.portLabel.setPosition(this.harborX, this.riverSurfaceY - 515).setDepth(8);
+    this.drawVolumetricHarvestSpotlight();
     if (!this.portHarvested && this.harborX <= this.bargeX) this.deliverAtSmelterPort();
     if (this.harborX < -harborMargin) {
       this.harborX = -1000; this.deliveryPort?.setVisible(false); this.deliveryBeam?.setVisible(false); this.portLabel.setVisible(false);
     }
   }
+  private spawnHarvestBeam(x: number, y: number): void {
+    const beam = this.add.graphics().setDepth(12).setBlendMode(Phaser.BlendModes.ADD);
+    const coilY = this.riverSurfaceY - 486;
+    beam.fillStyle(0x00e5ff, .42).fillRect(x - 16, coilY, 32, Math.max(20, y - coilY));
+    beam.fillStyle(0xffe066, .65).fillRect(x - 7, coilY, 14, Math.max(20, y - coilY));
+    beam.fillStyle(0xffffff, .92).fillRect(x - 2, coilY, 4, Math.max(20, y - coilY));
+    this.tweens.add({ targets: beam, alpha: 0, duration: 380, ease: 'Cubic.Out', onComplete: () => beam.destroy() });
+  }
+  private showRewardPopup(label: string, color = '#FFE7A3'): void {
+    const boatY = this.barge.y ?? this.riverSurfaceY - 24;
+    let targetY = boatY - 290;
+    if (this.gateVisual?.visible) {
+      const bridgeTopY = this.bridgeUndersideY() - 54;
+      targetY = Math.min(targetY, bridgeTopY - 36);
+    }
+    targetY = Math.max(96, targetY);
+    this.activePopups = this.activePopups.filter((entry) => entry.text.active);
+    for (const existing of this.activePopups) {
+      if (Math.abs(existing.y - targetY) < 30) {
+        const stepUp = targetY - 30;
+        targetY = stepUp >= 96 ? stepUp : existing.y + 30;
+      }
+    }
+    const popupX = Phaser.Math.Clamp(this.bargeX, 220, Math.max(220, this.viewportWidth - 220));
+    const text = this.add.text(popupX, targetY, label, {
+      fontFamily: 'sans-serif', fontSize: this.viewportWidth < 500 ? '15px' : '21px',
+      color, fontStyle: 'bold', stroke: '#090C15', strokeThickness: 6,
+    }).setShadow(0, 3, '#050811', 6, true, true).setOrigin(.5).setDepth(55);
+    const entry = { text, y: targetY };
+    this.activePopups.push(entry);
+    this.tweens.add({
+      targets: text, alpha: 0, y: targetY - 24, delay: 680, duration: 420,
+      onComplete: () => {
+        const idx = this.activePopups.indexOf(entry);
+        if (idx >= 0) this.activePopups.splice(idx, 1);
+        text.destroy();
+      },
+    });
+  }
   private deliverAtSmelterPort(): void {
     this.portHarvested = true;
+    this.portFlashIntensity = 1;
     this.nextPortAt += PORT_INTERVAL;
     this.events.emit('port', this.activePortNumber);
+    this.showRewardPopup(`SMELTER PORT ${this.activePortNumber} · EXTRACTOR ACTIVE`, '#7DF9FF');
     this.barge.angularVelocity = 0;
     this.tweens.killTweensOf(this.barge);
     this.tweens.add({ targets: this.barge, angle: 0, duration: 750, ease: 'Cubic.Out' });
@@ -1027,9 +1220,12 @@ export class GameScene extends Phaser.Scene {
       this.blocks.splice(currentIndex, 1); settleBlocks(this.blocks);
       const payout = 500 * (index + 1);
       this.score += payout;
+      this.portFlashIntensity = Math.min(1.25, this.portFlashIntensity + .35);
       audio.delivery(index);
-      this.sparkEmitter.explode(12, position.x, position.y);
-      this.scene.get('UiScene')?.events.emit('portCash', payout, index + 1);
+      this.spawnHarvestBeam(position.x, position.y);
+      this.sparkEmitter.explode(16, position.x, position.y);
+      this.steamEmitter.explode(6, position.x, position.y);
+      this.showRewardPopup(`+${payout.toLocaleString()} · INGOT ${index + 1}`, '#FFE7A3');
       this.renderWorld(); this.emitHud();
     }));
   }
@@ -1047,7 +1243,8 @@ export class GameScene extends Phaser.Scene {
   }
   private emitHud(): void {
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
-    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, distance: this.distanceMeters, speed: this.cruiseSpeed, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld, nextPort: this.nextPortAt, portProgress: 1 - (this.nextPortAt - this.distanceMeters) / PORT_INTERVAL, loadRatio: hullLoadRatio(this.blocks, HULL_CRITICAL_MASS) });
+    const portProgress = Phaser.Math.Clamp(1 - (this.nextPortAt - this.distanceMeters) / PORT_INTERVAL, 0, 1);
+    this.scene.get('UiScene')?.events.emit('hud', { score: this.score, distance: this.distanceMeters, speed: this.cruiseSpeed, combo: this.combo, angle: this.barge.angle, best: this.best, started: this.started, cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale), welds: this.totalWelds, muted: audio.isMuted, nextColor: this.currentColor, hasValidWeld: this.hasValidWeld, nextPort: this.nextPortAt, portProgress, loadRatio: hullLoadRatio(this.blocks, HULL_CRITICAL_MASS) });
     this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld);
   }
 
@@ -1055,6 +1252,7 @@ export class GameScene extends Phaser.Scene {
     const dt = deltaMs / 1000;
     const delta = Math.min(deltaMs / 1000, 0.05);
     this.visualTime += delta;
+    this.portFlashIntensity = Math.max(0, this.portFlashIntensity - delta * 1.4);
     this.updateBoatSurge(dt, time);
     this.updateLavaFlow(dt, time);
     if (this.totalWelds > 0 && this.keyHintsAlpha > 0) {

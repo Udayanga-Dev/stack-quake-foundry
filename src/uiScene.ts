@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { GAME_HEIGHT, GAME_WIDTH, PORT_INTERVAL } from './config';
+import { GAME_HEIGHT, GAME_WIDTH, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
 
@@ -43,6 +43,7 @@ export class UiScene extends Phaser.Scene {
   private buttonWeldState?: boolean;
   private dangerPulse = false;
   private loadPulse = false;
+  private portNearPulse = false;
   private width = GAME_WIDTH;
   private height = GAME_HEIGHT;
   private gameOverState?: GameOverState;
@@ -58,7 +59,7 @@ export class UiScene extends Phaser.Scene {
     const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset'];
     oldEvents.forEach((event) => this.events.off(event));
     this.state = { score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0, started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00B4D8', hasValidWeld: false, nextPort: 500, portProgress: 0, loadRatio: 0 };
-    this.buttonWeldState = undefined; this.dangerPulse = false; this.loadPulse = false;
+    this.buttonWeldState = undefined; this.dangerPulse = false; this.loadPulse = false; this.portNearPulse = false;
     this.headerBar = this.add.rectangle(GAME_WIDTH / 2, 42, GAME_WIDTH, 84, STEEL, .96).setDepth(-20);
     this.hudModules = this.add.graphics().setDepth(-19);
     this.scoreCaption = this.add.text(0, 0, 'SCORE', { fontFamily: 'sans-serif', fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1.1 });
@@ -164,11 +165,22 @@ export class UiScene extends Phaser.Scene {
   private updateHud(state: HudState): void {
     this.state = state; this.scoreText.setText(Math.floor(state.score).toString().padStart(6, '0')); this.bestText.setText(`BEST ${Math.floor(state.best)}`);
     this.comboText.setText(`COMBO x${state.combo}`); this.nextPreview.setTexture(`block-${state.nextColor}`);
-    const portNo = Math.floor(state.distance / PORT_INTERVAL) + 1; const portDistance = Math.floor(state.distance % PORT_INTERVAL);
-    this.portText.setText(`PORT ${portNo}: ${portDistance}m / ${PORT_INTERVAL}m`);
-    const progress = (state.distance % PORT_INTERVAL) / PORT_INTERVAL;
+    const portNo = Math.max(1, Math.round(state.nextPort / PORT_INTERVAL));
+    const progress = Phaser.Math.Clamp(state.portProgress, 0, 1);
+    const portDistance = Math.min(PORT_INTERVAL, Math.max(0, Math.round(progress * PORT_INTERVAL)));
+    const remainingToPort = Math.max(0, state.nextPort - state.distance);
+    const nearPort = state.started && (remainingToPort <= PORT_AHEAD_ALERT_METERS || progress >= .76);
+    this.portText.setText(`PORT ${portNo}: ${portDistance}m / ${PORT_INTERVAL}m`).setColor(nearPort ? '#7DF9FF' : '#F2F5FA');
     const trackWidth = Math.min(this.width < 620 ? 148 : 266, this.width * (this.width < 620 ? .42 : .28)); const start = this.width / 2 - trackWidth / 2;
-    this.portFill.setPosition(start, 24).setSize(trackWidth * progress, 5); this.portBoat.setPosition(start + trackWidth * progress, 24);
+    this.portTrack.setFillStyle(nearPort ? 0x16384d : 0x475569, 1).setStrokeStyle(nearPort ? 1.5 : 0, 0x00e5ff, nearPort ? .95 : 0);
+    this.portFill.setPosition(start, 24).setSize(trackWidth * progress, nearPort ? 7 : 5).setFillStyle(nearPort ? (progress >= .9 ? 0xffe066 : 0x00e5ff) : GOLD, 1);
+    this.portBoat.setPosition(start + trackWidth * progress, 24).setFillStyle(nearPort ? 0x00e5ff : 0xFFE7A3, 1).setStrokeStyle(nearPort ? 2 : 1, nearPort ? 0xffe066 : 0xffffff).setRadius(nearPort ? 6 : 5);
+    if (nearPort !== this.portNearPulse) {
+      this.portNearPulse = nearPort;
+      this.tweens.killTweensOf(this.portText); this.tweens.killTweensOf(this.portFill);
+      this.portText.setAlpha(1); this.portFill.setAlpha(1);
+      if (this.portNearPulse) this.tweens.add({ targets: [this.portText, this.portFill], alpha: .62, duration: 360, yoyo: true, repeat: -1 });
+    }
     const load = Phaser.Math.Clamp(state.loadRatio, 0, 1), loadColor = load >= .78 ? '#FB7185' : load >= .45 ? '#FBBF24' : '#00B4D8';
     this.loadText.setText(`LOAD ${Math.round(load * 100)}%`).setColor(loadColor);
     this.loadFill.setSize(58 * load, 4).setFillStyle(load >= .78 ? 0xfb7185 : load >= .45 ? 0xfbbf24 : 0x00b4d8);
@@ -272,8 +284,9 @@ export class UiScene extends Phaser.Scene {
     else if (mode === 'gameover' && this.gameOverState) { const g = this.gameOverState; this.showGameOver(g.score, g.best, g.revived, g.doubled, g.distance, g.reason, g.newRecord); }
   }
   private showNotice(label: string): void {
-    const text = this.add.text(this.width / 2, this.height * .4, label, { fontFamily: 'sans-serif', fontSize: this.width < 500 ? '15px' : '21px', color: '#FFE7A3', fontStyle: 'bold', stroke: '#090C15', strokeThickness: 5 }).setOrigin(.5).setDepth(50);
-    this.tweens.add({ targets: text, alpha: 0, y: text.y - 30, delay: 650, duration: 450, onComplete: () => text.destroy() });
+    const y = Math.max(104, this.height * .2);
+    const text = this.add.text(this.width / 2, y, label, { fontFamily: 'sans-serif', fontSize: this.width < 500 ? '15px' : '21px', color: '#FFE7A3', fontStyle: 'bold', stroke: '#090C15', strokeThickness: 6 }).setShadow(0, 3, '#050811', 6, true, true).setOrigin(.5).setDepth(50);
+    this.tweens.add({ targets: text, alpha: 0, y: y - 24, delay: 650, duration: 450, onComplete: () => text.destroy() });
   }
   private clearOverlay(): void { if (this.rescueProgress) this.tweens.killTweensOf(this.rescueProgress); this.rescueProgress = undefined; this.overlay?.destroy(true); this.overlay = undefined; this.overlayMode = undefined; }
 }

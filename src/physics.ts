@@ -8,6 +8,14 @@ export interface DynamicDebris { x: number; y: number; vx: number; vy: number; r
 export interface WeldResult { blocksWelded: number; clusters: Block[][]; }
 
 export function cellCenterX(col: number): number { return (col - (GRID_COLUMNS - 1) / 2) * CELL_SIZE; }
+/** Computes a bridge girder's static world underside Y anchored strictly to the fixed riverbed baseline. */
+export function fixedBridgeUndersideY(baseLavaSurfaceY: number, clearanceRows: number, baseDeckOffset: number, rowStep = BLOCK_ROW_STEP, scale = 1): number {
+  return baseLavaSurfaceY - (baseDeckOffset + clearanceRows * rowStep) * scale;
+}
+/** Computes the static pier footing Y deep below the lava surface. */
+export function fixedPierBottomY(baseLavaSurfaceY: number, bedDepth = 120): number {
+  return baseLavaSurfaceY + bedDepth;
+}
 export function isValidCell(col: number, row: number): boolean { return col >= 0 && col < GRID_COLUMNS && row >= 0 && row < GRID_ROWS; }
 export function blocksAt(blocks: readonly Block[], col: number, row: number): Block | undefined { return blocks.find((b) => b.col === col && b.row === row); }
 export function columnHeight(blocks: readonly Block[], col: number): number { return blocks.filter((b) => b.col === col).reduce((height, b) => Math.max(height, b.row + 1), 0); }
