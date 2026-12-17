@@ -102,14 +102,20 @@ export const WELD_TIERS = {
 } as const;
 export const SECTOR_LENGTH = 1000;
 export const SECTORS = [
-  { id: 'S1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1, horizonTint: 0xFFFFFF, lavaTint: 0xFFFFFF },
-  { id: 'S2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.08, horizonTint: 0xFFE9D2, lavaTint: 0xFFE7CE },
-  { id: 'S3', name: 'DEEP CORE', colors: 4, swell: 1.7, current: 1.16, horizonTint: 0xFFD8CE, lavaTint: 0xFFDAC0 },
+  { id: 'S1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1, horizonTint: 0xEEF4FC, skyTint: 0xD9E4F2, hazeTint: 0xEAF1FB, lavaTint: 0xFFFFFF },
+  { id: 'S2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.08, horizonTint: 0xFFE9D2, skyTint: 0xFFDFC2, hazeTint: 0xFFE2C8, lavaTint: 0xFFE7CE },
+  { id: 'S3', name: 'DEEP CORE', colors: 4, swell: 1.7, current: 1.16, horizonTint: 0xFFD8CE, skyTint: 0xFFC8B8, hazeTint: 0xFFCEB6, lavaTint: 0xFFDAC0 },
 ] as const;
 export const AMBIENT = {
-  hazeParallax: 0.08, cableParallax: 0.2, hazeAlphaMin: 0.08, hazeAlphaMax: 0.18,
-  cableAlpha: 0.26, bucketAlpha: 0.28,
-  sectorBlendSeconds: 4,
+  hazeParallax: 0.05, farRidgeParallax: 0.14, cableParallax: 0.24,
+  hazeAlphaMin: 0.05, hazeAlphaMax: 0.14,
+  cableAlpha: 0.22, bucketAlpha: 0.22,
+  ashCount: 14,
+  sectorBlendSeconds: 4.5,
+  portMoodRange: PORT_AHEAD_ALERT_METERS, portMoodAlpha: 0.16, portMoodBlend: 1.15,
+  boostHazeAlpha: 0.12, boostHazeLift: 18,
+  dangerVignetteAlpha: 0.34, dangerVignetteBlend: 4.5,
+  weldPulseMs: 150,
   swellInterval: 40, swellDuration: 9,
   emberFrequency: 55, swellEmberFrequency: 20,
   waterlineLoadWarn: 0.75, waterlineTiltWarnDeg: 21,
