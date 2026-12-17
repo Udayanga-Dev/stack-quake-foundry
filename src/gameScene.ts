@@ -1054,10 +1054,11 @@ export class GameScene extends Phaser.Scene {
       const shifts = new Float32Array(canvasW);
       for (let px = 0; px < canvasW; px += 1) {
         const xLogical = ((px + 0.5) / canvasW) * 512;
-        shifts[px] = 4 + this.periodicHeight(xLogical, 512, 0.8) * 3;
+        shifts[px] = 5.5 + this.periodicHeight(xLogical, 512, 0.8) * 2.3;
       }
       for (let py = 0; py < canvasH; py += 1) {
         const yLogical = ((py + 0.5) / canvasH) * 768;
+        if (yLogical < 3 || yLogical > 765) continue;
         for (let px = 0; px < canvasW; px += 1) {
           const d = yLogical - shifts[px];
           if (d <= 0) continue;
@@ -1529,12 +1530,22 @@ export class GameScene extends Phaser.Scene {
     if (!this.colorBag.length) this.colorBag = Phaser.Utils.Array.Shuffle([...unlocked, ...unlocked]);
     return this.colorBag.pop() ?? unlocked[0];
   }
-  private blockTexture(color: string): string { return color === GOLD_FLUX_COLOR ? 'block-gold' : `block-${color}`; }
-  private ghostTexture(color: string): string { return color === GOLD_FLUX_COLOR ? 'ghost-block-gold' : `ghost-block-${color}`; }
+  private safeTextureKey(key: string, fallback: string): string {
+    if (this.textures.exists(key)) return key;
+    if (this.textures.exists(fallback)) return fallback;
+    return `block-${COLORS[0]}`;
+  }
+  private blockTexture(color: string): string {
+    return this.safeTextureKey(color === GOLD_FLUX_COLOR ? 'block-gold' : `block-${color}`, `block-${COLORS[0]}`);
+  }
+  private ghostTexture(color: string): string {
+    return this.safeTextureKey(color === GOLD_FLUX_COLOR ? 'ghost-block-gold' : `ghost-block-${color}`, `ghost-block-${COLORS[0]}`);
+  }
   private ingotTexture(block: Block): string {
-    if ((block.tier ?? 1) >= 3) return 'ingot-mega';
-    if (block.wildcard) return 'ingot-gold';
-    return `ingot-${block.color}`;
+    const fallback = `ingot-${COLORS[0]}`;
+    if (Number(block.tier ?? 1) >= 3) return this.safeTextureKey('ingot-mega', fallback);
+    if (block.wildcard || block.color === GOLD_FLUX_COLOR) return this.safeTextureKey('ingot-gold', fallback);
+    return this.safeTextureKey(`ingot-${block.color}`, fallback);
   }
   private autoDropSeconds(): number {
     if (this.distanceMeters < ONBOARDING_DISTANCE) return ONBOARDING_DROP_SECONDS;
