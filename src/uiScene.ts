@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { audio } from './audio';
-import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY } from './config';
+import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
 
@@ -20,7 +20,11 @@ export interface HudState {
   hasValidWeld: boolean;
   weldCount: number;
   nextPort: number;
+  portNum: number;
+  legTarget: number;
   portProgress: number;
+  quotaTarget: number;
+  grandSmelter: boolean;
   loadRatio: number;
   boostRatio: number;
   boostMultiplier: number;
@@ -32,8 +36,9 @@ export interface HudState {
   sectorId: string;
 }
 
-type OverlayMode = 'start' | 'pause' | 'rescue' | 'gameover' | undefined;
+type OverlayMode = 'start' | 'pause' | 'rescue' | 'gameover' | 'perk' | undefined;
 type GameOverState = { score: number; best: number; revived: boolean; doubled: boolean; distance: number; reason: FailureReason; newRecord: boolean };
+export interface PerkChoice { id: string; name: string; desc: string; stacks: number; }
 
 const STEEL = 0x0F172A;
 const STEEL_CARD = 0x162032;
@@ -98,13 +103,18 @@ export class UiScene extends Phaser.Scene {
   private lastMutedRendered?: boolean;
   private lastMusicMutedRendered?: boolean;
   private lastLayoutNarrow = false;
+  private perkChoices: PerkChoice[] = [];
+  private lastNextTexture = '';
+  private lastBarsKey = '';
+  private lastCooldownKey = '';
 
   private state: HudState = {
     score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
     started: false, cooldown: 0, welds: 0, muted: false, musicMuted: false, nextColor: '#00B4D8',
-    hasValidWeld: false, weldCount: 0, nextPort: 500, portProgress: 0, loadRatio: 0,
+    hasValidWeld: false, weldCount: 0, nextPort: legDistance(1), portNum: 1, legTarget: legDistance(1), portProgress: 0,
+    quotaTarget: 2, grandSmelter: false, loadRatio: 0,
     boostRatio: 0, boostMultiplier: 1, streak: 1, quotaPips: 0, scrap: 0, hull: 'standard',
-    sector: 'SLAG CANAL', sectorId: 'S1',
+    sector: 'SLAG CANAL', sectorId: 'Z1',
   };
 
   public constructor() { super('UiScene'); }
@@ -118,16 +128,21 @@ export class UiScene extends Phaser.Scene {
     this.overlayMode = undefined;
     this.gameOverState = undefined;
 
-    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset'];
+    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked'];
     oldEvents.forEach((event) => this.events.off(event));
 
     this.state = {
       score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
       started: false, cooldown: 0, welds: 0, muted: false, musicMuted: audio.isMusicMuted, nextColor: '#00B4D8',
-      hasValidWeld: false, weldCount: 0, nextPort: 500, portProgress: 0, loadRatio: 0,
+      hasValidWeld: false, weldCount: 0, nextPort: legDistance(1), portNum: 1, legTarget: legDistance(1), portProgress: 0,
+      quotaTarget: 2, grandSmelter: false, loadRatio: 0,
       boostRatio: 0, boostMultiplier: 1, streak: 1, quotaPips: 0, scrap: 0, hull: 'standard',
-      sector: 'SLAG CANAL', sectorId: 'S1',
+      sector: 'SLAG CANAL', sectorId: 'Z1',
     };
+    this.lastNextTexture = '';
+    this.lastBarsKey = '';
+    this.lastCooldownKey = '';
+    this.perkChoices = [];
     this.buttonWeldState = undefined;
     this.dangerPulse = false;
     this.portNearPulse = false;
@@ -189,8 +204,11 @@ export class UiScene extends Phaser.Scene {
     });
     this.events.on('scorePopup', (score: number, combo: number) => this.showNotice(`+${score.toLocaleString('en-US')}  ·  COMBO x${combo}`, 0xF59E0B));
     this.events.on('portCash', (score: number, index: number) => this.showNotice(`+${score.toLocaleString('en-US')}  ·  INGOT ${index}`, 0xF59E0B));
-    this.events.on('port', (number: number) => this.showNotice(`PORT ${number}  ·  EXTRACTOR ACTIVE`, 0x38BDF8));
+    this.events.on('port', (number: number, grand = false) => this.showNotice(`${grand ? 'GRAND SMELTER' : 'PORT'} ${number}  ·  EXTRACTOR ACTIVE`, grand ? 0xFFD166 : 0x38BDF8));
     this.events.on('danger', (danger: boolean) => this.tiltText.setColor(danger ? '#FB7185' : '#E2E8F0'));
+    this.events.on('mutator', (name: string, detail = '') => this.showNotice(`${name}${detail ? `  ·  ${detail}` : ''}`, 0xFBBF24));
+    this.events.on('perkOffer', (choices: PerkChoice[]) => this.showPerkPicker(choices));
+    this.events.on('perkPicked', () => { if (this.overlayMode === 'perk') this.clearOverlay(); });
     this.events.on('gateHit', (cut: number) => this.showNotice(`BRIDGE STRUCK  ·  -${cut} CRATES`, 0xFB7185));
     this.events.on('overdrive', () => this.showNotice('BOILER OVERDRIVE  ·  2X POWER', 0x38BDF8));
     this.events.on('spectacle', (message: string) => this.showNotice(message, 0x38BDF8));
@@ -201,7 +219,7 @@ export class UiScene extends Phaser.Scene {
     this.events.on('paused', () => this.showPause());
     this.events.on('resumed', () => this.clearOverlay());
     this.events.on('rescuePrompt', () => { this.rescueExpiresAt = Date.now() + 3000; this.showRescuePrompt(); });
-    this.events.on('reset', () => { this.clearOverlay(); this.gameOverState = undefined; this.state.started = false; });
+    this.events.on('reset', () => { this.clearOverlay(); this.gameOverState = undefined; this.perkChoices = []; this.state.started = false; });
 
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
     this.scale.off('resize', this.handleResize, this);
@@ -217,7 +235,7 @@ export class UiScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
-    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset']) {
+    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked']) {
       this.events.off(event);
     }
     this.input.keyboard?.off('keydown', this.onMenuKeyDown, this);
@@ -274,6 +292,8 @@ export class UiScene extends Phaser.Scene {
     // Bottom smash/weld button above minimal 48px ad safe rail
     const btnScale = Math.min(1, (width - 24) / 320);
     this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - 32).setScale(btnScale);
+    this.lastBarsKey = '';
+    this.lastCooldownKey = '';
     this.updateButton(true);
     this.updateCooldown();
     this.drawPortAndTelemetryBars();
@@ -327,22 +347,37 @@ export class UiScene extends Phaser.Scene {
 
   private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
 
+  private setTextCached(target: Phaser.GameObjects.Text, value: string): void {
+    if (target.text !== value) target.setText(value);
+  }
+  private setColorCached(target: Phaser.GameObjects.Text, color: string): void {
+    if (target.style.color !== color) target.setColor(color);
+  }
   private updateHud(state: HudState): void {
     this.state = state;
-    this.scoreText.setText(formatCommaPadded(state.score));
-    this.bestText.setText(formatCommaPadded(state.best));
+    this.setTextCached(this.scoreText, formatCommaPadded(state.score));
+    this.setTextCached(this.bestText, formatCommaPadded(state.best));
     const streak = state.streak ?? 1;
-    this.comboText.setText(`x${streak}`).setVisible(streak > 1).setPosition(this.scoreText.x + this.scoreText.width + 8, this.comboText.y);
-    this.nextPreview.setTexture(state.nextColor === GOLD_FLUX_COLOR ? 'block-gold' : `block-${state.nextColor}`);
-    this.sectorText.setText(`${state.sectorId} · ${state.sector}`.toUpperCase());
-    this.scrapText.setText(`SCRAP ${state.scrap ?? 0}`);
+    const comboLabel = `x${streak}`;
+    if (this.comboText.text !== comboLabel) this.comboText.setText(comboLabel);
+    this.comboText.setVisible(streak > 1).setPosition(this.scoreText.x + this.scoreText.width + 8, this.comboText.y);
+    const nextTexture = state.nextColor === GOLD_FLUX_COLOR ? 'block-gold' : `block-${state.nextColor}`;
+    if (nextTexture !== this.lastNextTexture) {
+      this.lastNextTexture = nextTexture;
+      this.nextPreview.setTexture(nextTexture);
+    }
+    this.setTextCached(this.sectorText, `${state.sectorId} · ${state.sector}`.toUpperCase());
+    this.setTextCached(this.scrapText, `SCRAP ${state.scrap ?? 0}`);
 
-    const portNo = Math.max(1, Math.round(state.nextPort / PORT_INTERVAL));
+    const portNo = state.portNum ?? 1;
+    const legTarget = state.legTarget ?? legDistance(portNo);
     const progress = Phaser.Math.Clamp(state.portProgress, 0, 1);
-    const portDistance = Math.min(PORT_INTERVAL, Math.max(0, Math.round(progress * PORT_INTERVAL)));
+    const portDistance = Math.min(legTarget, Math.max(0, Math.round(progress * legTarget)));
     const remainingToPort = Math.max(0, state.nextPort - state.distance);
     const nearPort = state.started && (remainingToPort <= PORT_AHEAD_ALERT_METERS || progress >= 0.76);
-    this.portText.setText(`PORT ${portNo} · ${portDistance}/${PORT_INTERVAL}m`).setColor(nearPort ? '#7DF9FF' : '#E2E8F0');
+    const portLabel = `PORT ${portNo}${state.grandSmelter ? ' ★GRAND' : ''} · ${portDistance}/${legTarget}m`;
+    this.setTextCached(this.portText, portLabel);
+    this.setColorCached(this.portText, nearPort ? '#7DF9FF' : state.grandSmelter ? '#FFE08A' : '#E2E8F0');
 
     if (nearPort !== this.portNearPulse) {
       this.portNearPulse = nearPort;
@@ -355,11 +390,13 @@ export class UiScene extends Phaser.Scene {
 
     const load = Phaser.Math.Clamp(state.loadRatio, 0, 1);
     const loadColor = load >= 0.78 ? '#FB7185' : load >= 0.45 ? '#FBBF24' : '#E2E8F0';
-    this.loadText.setText(`LOAD ${Math.round(load * 100)}%`).setColor(loadColor);
+    this.setTextCached(this.loadText, `LOAD ${Math.round(load * 100)}%`);
+    this.setColorCached(this.loadText, loadColor);
 
     const degrees = Math.round(Math.abs(Phaser.Math.RadToDeg(state.angle)));
     const tiltColor = degrees >= 23 ? '#FB7185' : degrees >= 14 ? '#FBBF24' : '#E2E8F0';
-    this.tiltText.setText(`TILT ${degrees}°`).setColor(tiltColor);
+    this.setTextCached(this.tiltText, `TILT ${degrees}°`);
+    this.setColorCached(this.tiltText, tiltColor);
     if ((degrees >= 23) !== this.dangerPulse) {
       this.dangerPulse = degrees >= 23;
       this.tweens.killTweensOf(this.tiltText);
@@ -369,9 +406,11 @@ export class UiScene extends Phaser.Scene {
 
     const boosting = state.boostRatio > 0.01;
     if (boosting) {
-      this.speedText.setText(`BOOST ${state.boostMultiplier.toFixed(1)}x`).setColor('#FFB800');
+      this.setTextCached(this.speedText, `BOOST ${state.boostMultiplier.toFixed(1)}x`);
+      this.setColorCached(this.speedText, '#FFB800');
     } else {
-      this.speedText.setText(`${Math.round(state.speed)} KT`).setColor('#E2E8F0');
+      this.setTextCached(this.speedText, `${Math.round(state.speed)} KT`);
+      this.setColorCached(this.speedText, '#E2E8F0');
     }
 
     if (this.lastMutedRendered !== state.muted || this.lastMusicMutedRendered !== state.musicMuted) {
@@ -380,7 +419,13 @@ export class UiScene extends Phaser.Scene {
       this.drawButtonIcons(pauseX, 32, musicX, 32, soundX, 32, state.muted, state.musicMuted);
     }
 
-    this.drawPortAndTelemetryBars(nearPort);
+    const quotaTarget = Phaser.Math.Clamp(state.quotaTarget ?? 3, 1, 5);
+    const quotaPips = Phaser.Math.Clamp(state.quotaPips ?? 0, 0, quotaTarget);
+    const barsKey = `${Math.round(progress * 200)}:${nearPort ? 1 : 0}:${quotaPips}:${quotaTarget}:${Math.round((state.boostRatio ?? 0) * 20)}`;
+    if (barsKey !== this.lastBarsKey) {
+      this.lastBarsKey = barsKey;
+      this.drawPortAndTelemetryBars(nearPort);
+    }
     this.updateButton();
     this.updateCooldown();
   }
@@ -405,11 +450,13 @@ export class UiScene extends Phaser.Scene {
       this.portBarGraphics.fillStyle(nearPort ? 0xFBBF24 : 0x38BDF8, 0.95).fillRoundedRect(barX + 1, barY + 1, Math.max(4, fillW - 2), barH - 2, 2);
     }
 
-    // 3 quota pips, gold when filled
+    // Dynamic quota pips (2-5), gold when filled
     this.quotaGraphics.clear();
-    const pips = Phaser.Math.Clamp(this.state.quotaPips ?? 0, 0, 3);
-    for (let i = 0; i < 3; i += 1) {
-      const cx = centerX + (i - 1) * 16, cy = 41;
+    const quotaTarget = Phaser.Math.Clamp(this.state.quotaTarget ?? 3, 1, 5);
+    const pips = Phaser.Math.Clamp(this.state.quotaPips ?? 0, 0, quotaTarget);
+    const pipStep = quotaTarget > 3 ? 14 : 16;
+    for (let i = 0; i < quotaTarget; i += 1) {
+      const cx = centerX + (i - (quotaTarget - 1) / 2) * pipStep, cy = 41;
       const filled = i < pips;
       this.quotaGraphics.fillStyle(filled ? 0xFFD166 : 0x1E293B, filled ? 1 : 0.9);
       this.quotaGraphics.lineStyle(1, filled ? 0xFFFBEB : 0x475569, 0.95);
@@ -463,6 +510,9 @@ export class UiScene extends Phaser.Scene {
     if (!this.cooldownFill) return;
     const progress = Phaser.Math.Clamp(this.state.cooldown, 0, 1);
     const weldReady = this.state.hasValidWeld && this.state.weldCount >= 2;
+    const key = `${Math.round(progress * 60)}:${weldReady ? 1 : 0}`;
+    if (key === this.lastCooldownKey) return;
+    this.lastCooldownKey = key;
     const trackW = 284;
     const trackX = -trackW / 2;
     const trackY = 12;
@@ -477,6 +527,11 @@ export class UiScene extends Phaser.Scene {
   private onMenuKeyDown(event: KeyboardEvent): void {
     if (event.repeat) return;
     const game = this.scene.get('GameScene');
+    if (this.overlayMode === 'perk') {
+      if (event.code === 'Digit1' || event.code === 'Numpad1') game.events.emit('pickPerk', 0);
+      else if (event.code === 'Digit2' || event.code === 'Numpad2') game.events.emit('pickPerk', 1);
+      return;
+    }
     if (event.code === 'Escape') {
       if (this.overlayMode === 'pause') game.events.emit('resume');
       else if (this.overlayMode === 'rescue') game.events.emit('skipRescue');
@@ -652,7 +707,7 @@ export class UiScene extends Phaser.Scene {
     }
     this.overlay.add(this.add.text(cx, statsY + 55, `BEST  ${Math.floor(best).toLocaleString('en-US')}   ·   SCRAP  ${this.readHullProgress().scrap}`, { fontFamily: NUM_FONT, fontSize: '13px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(0.5));
     this.addHullSelector(this.overlay, cx, cy + 26, cardW - 40);
-    const goals = ['REACH 500m', 'SCORE 5,000', 'STREAK x2'];
+    const goals = ['REACH 350m', 'SCORE 5,000', 'STREAK x2'];
     this.overlay.add(this.add.text(cx, cy + 63, 'QUICK RUN GOALS  ·  +75 SCRAP EACH', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5));
     goals.forEach((goal, index) => {
       const gx = cx + (index - 1) * Math.min(150, (cardW - 60) / 3);
@@ -662,12 +717,57 @@ export class UiScene extends Phaser.Scene {
     this.addAction(this.overlay, cy + 170, doubled ? '2X SCRAP & SCORE CLAIMED' : '2X SCRAP & SCORE · WATCH AD', () => { if (!doubled) this.scene.get('GameScene').events.emit('doubleScore'); }, cardW - 52, 40);
   }
 
+  private showPerkPicker(choices: PerkChoice[]): void {
+    this.perkChoices = choices;
+    this.clearOverlay();
+    this.overlayMode = 'perk';
+    this.overlay = this.add.container(0, 0).setDepth(85);
+    const cx = this.width / 2, cy = this.height / 2;
+    const backdrop = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.6).setInteractive();
+    this.overlay.add(backdrop);
+    const headerY = Math.max(96, cy - 156);
+    this.overlay.add(this.add.text(cx, headerY, 'GRAND SMELTER  ·  RUN PERK', {
+      fontFamily: UI_FONT, fontSize: this.width < 520 ? '18px' : '22px', color: '#FFE08A', fontStyle: 'bold', letterSpacing: 1,
+    }).setOrigin(0.5));
+    this.overlay.add(this.add.text(cx, headerY + 28, 'CHOOSE ONE  ·  [1] / [2] OR TAP A CARD', {
+      fontFamily: NUM_FONT, fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1,
+    }).setOrigin(0.5));
+    const gap = 14;
+    const cardW = Math.min(212, (this.width - 44 - gap) / Math.max(1, choices.length));
+    const cardH = Math.min(184, Math.max(140, this.height * 0.3));
+    const cardY = cy + 22;
+    const game = this.scene.get('GameScene');
+    choices.forEach((choice, index) => {
+      const x = cx + (index - (choices.length - 1) / 2) * (cardW + gap);
+      const card = this.add.rectangle(x, cardY, cardW, cardH, 0x0B1018, 0.98)
+        .setStrokeStyle(1.5, 0x2E3948, 1)
+        .setInteractive({ useHandCursor: true });
+      card.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); game.events.emit('pickPerk', index); });
+      const badgeX = x - cardW / 2 + 24, badgeY = cardY - cardH / 2 + 24;
+      const keyBadge = this.add.rectangle(badgeX, badgeY, 28, 22, 0x182230, 1).setStrokeStyle(1, 0x475569, 1);
+      const keyText = this.add.text(badgeX, badgeY, String(index + 1), {
+        fontFamily: NUM_FONT, fontSize: '12px', color: '#FFE08A', fontStyle: 'bold',
+      }).setOrigin(0.5);
+      const title = this.add.text(x, cardY - cardH / 2 + 62, choice.name, {
+        fontFamily: UI_FONT, fontSize: cardW < 170 ? '13px' : '15px', color: '#F8FAFC', fontStyle: 'bold', align: 'center',
+      }).setOrigin(0.5);
+      const desc = this.add.text(x, cardY + 6, choice.desc, {
+        fontFamily: UI_FONT, fontSize: '11px', color: '#AAB4C5', fontStyle: 'bold', align: 'center', wordWrap: { width: cardW - 28 },
+      }).setOrigin(0.5);
+      const stack = this.add.text(x, cardY + cardH / 2 - 20, `STACK ${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`, {
+        fontFamily: NUM_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold', letterSpacing: 1,
+      }).setOrigin(0.5);
+      this.overlay!.add([card, keyBadge, keyText, title, desc, stack]);
+    });
+  }
+
   private refreshOverlay(): void {
     const mode = this.overlayMode;
     if (!mode) return;
     if (mode === 'start') this.showStartScreen();
     else if (mode === 'pause') this.showPause();
     else if (mode === 'rescue') this.showRescuePrompt();
+    else if (mode === 'perk') this.showPerkPicker(this.perkChoices);
     else if (mode === 'gameover' && this.gameOverState) {
       const g = this.gameOverState;
       this.showGameOver(g.score, g.best, g.revived, g.doubled, g.distance, g.reason, g.newRecord);

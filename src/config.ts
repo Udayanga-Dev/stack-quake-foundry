@@ -21,7 +21,52 @@ export const DROP_ACCELERATION = 3400;
 export const DROP_DURATION_MS = 110;
 export const INPUT_BUFFER_MS = 120;
 export const KEY_REPEAT_MS = 140;
-export const PORT_INTERVAL = 500;
+export const PORT_LEG_BASE = 350;
+export const PORT_LEG_STEP = 100;
+export const PORT_LEG_CAP = 950;
+export function legDistance(portNum: number): number {
+  const port = Math.max(1, Math.floor(portNum));
+  return Math.min(PORT_LEG_CAP, PORT_LEG_BASE + (port - 1) * PORT_LEG_STEP);
+}
+export function portQuota(portNum: number): number {
+  const port = Math.max(1, Math.floor(portNum));
+  if (port <= 2) return 2;
+  if (port <= 5) return 3;
+  if (port <= 8) return 4;
+  return 5;
+}
+export function isGrandSmelter(portNum: number): boolean {
+  return portNum > 0 && portNum % 3 === 0;
+}
+export const GRAND_SMELTER_SCRAP_MULT = 1.5;
+export const GRAND_SMELTER_SCORE_MULT = 1.5;
+export const ZONE_LOOP_LENGTH = 10;
+export const ZONE_SCRAP_LOOP_BONUS = 0.25;
+export const PERK_MAX_STACK = 2;
+export const PERKS = [
+  { id: 'wideKeel', name: 'WIDE KEEL', desc: '+12% buoyancy stability' },
+  { id: 'coolantVent', name: 'COOLANT VENT', desc: 'Instant -35% load vent + 0° stabilize' },
+  { id: 'magPull', name: 'MAG-PULL', desc: 'Stronger center-mass pull on weld' },
+  { id: 'overdriveAnvil', name: 'OVERDRIVE ANVIL', desc: '+25% ingot score & weld surge' },
+] as const;
+export type PerkId = typeof PERKS[number]['id'];
+export const MUTATORS = [
+  { id: 'standard', name: 'STANDARD', detail: 'NORMAL BALANCE' },
+  { id: 'thermalSwell', name: 'THERMAL SWELL', detail: '8s WAVES · +20% WELD SURGE' },
+  { id: 'fluxVein', name: 'FLUX VEIN', detail: '2X GOLD FLUX RATE' },
+  { id: 'expressCurrent', name: 'EXPRESS CURRENT', detail: '+18% SPEED · +300 QUOTA BONUS' },
+] as const;
+export type MutatorId = typeof MUTATORS[number]['id'];
+export const MUTATOR_FX = {
+  thermalSwellInterval: 8,
+  thermalSwellDuration: 4.5,
+  thermalSwellIntensity: 1.45,
+  thermalSwellSurge: 1.2,
+  fluxVeinRate: 2,
+  expressSpeed: 1.18,
+  expressDropTimer: 0.9,
+  expressQuotaBonus: 300,
+} as const;
 export const RAW_CRATE_VALUE = 50;
 export const FORGED_INGOT_VALUE = 250;
 export const AUTO_DROP_START_SECONDS = 2.8;
@@ -71,6 +116,7 @@ export const VFX = {
   sparkCount: 22, sparkLifeMin: 150, sparkLifeMax: 430, sparkSpeedMin: 55, sparkSpeedMax: 230,
   sparkGravityY: 170, sparkScaleStart: 0.9, sparkScaleEnd: 0, sparkTint: [0xFFB800, 0xFF4D1A, 0xFFFFFF],
   hammerFlashMs: 95, weldFlashMs: 240,
+  maxSparkPool: 16, maxAmbientSpecks: 20,
 } as const;
 export const COLORS_UNLOCK_AT = [0, 0, 5, 10] as const;
 export const STORAGE_BEST_KEY = 'stack-quake-foundry-best';
@@ -78,7 +124,7 @@ export const BASE_CRUISE_SPEED = 110;
 export const SURGE_SECONDS = 2.5;
 export const SURGE_DISTANCE = 150;
 export const OVERDRIVE_SECONDS = 8;
-export const SLAG_GATE_INTERVAL = PORT_INTERVAL;
+export const SLAG_GATE_INTERVAL = legDistance(1);
 export const FIRST_SLAG_GATE_DISTANCE = 180;
 export const PORT_GATE_SAFE_MIN = 170;
 export const PORT_GATE_SAFE_MAX = 230;
@@ -87,6 +133,9 @@ export const BRIDGE_LEG_MAX_METERS = 230;
 export const BRIDGE_SPAWN_MAX_LEG_PROGRESS = 240;
 export const BRIDGE_PORT_EXIT_CLEARANCE_METERS = 240;
 export const BRIDGE_POST_PORT_CLEARANCE_METERS = 260;
+export const BRIDGE_LONG_LEG_MIN = 650;
+export const BRIDGE_LONG_LEG_FRACTIONS = [0.28, 0.62] as const;
+export const BRIDGE_LONG_LEG_PORT_CLEARANCE = 220;
 export const LANDMARK_OFFSCREEN_EXIT_PX = 120;
 export const PORT_AHEAD_ALERT_METERS = 120;
 export const BRIDGE_BASE_DECK_OFFSET = 74;
@@ -108,16 +157,18 @@ export const WELD_TIERS = {
 } as const;
 export const SECTOR_LENGTH = 1000;
 export const SECTORS = [
-  { id: 'S1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1, horizonTint: 0xEEF4FC, skyTint: 0xD9E4F2, hazeTint: 0xEAF1FB, lavaTint: 0xFFFFFF },
-  { id: 'S2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.08, horizonTint: 0xFFE9D2, skyTint: 0xFFDFC2, hazeTint: 0xFFE2C8, lavaTint: 0xFFE7CE },
-  { id: 'S3', name: 'DEEP CORE', colors: 4, swell: 1.7, current: 1.16, horizonTint: 0xFFD8CE, skyTint: 0xFFC8B8, hazeTint: 0xFFCEB6, lavaTint: 0xFFDAC0 },
+  { id: 'Z1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1, scrap: 1, flux: 1, crane: 1, atmoAlpha: 0.96, horizonTint: 0xE8D2B0, skyTint: 0xD8C3A6, hazeTint: 0xEED9B8, lavaTint: 0xFFF1DC },
+  { id: 'Z2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.05, scrap: 1.15, flux: 1, crane: 1, atmoAlpha: 0.98, horizonTint: 0xFFD2A8, skyTint: 0xFFB87A, hazeTint: 0xFFC9A0, lavaTint: 0xFFD9B0 },
+  { id: 'Z3', name: 'DEEP CORE', colors: 4, swell: 1.6, current: 1.08, scrap: 1.25, flux: 1.35, crane: 1.25, atmoAlpha: 1, horizonTint: 0xE8A0A0, skyTint: 0xC96A6A, hazeTint: 0xE0A090, lavaTint: 0xFFC0A8 },
+  { id: 'Z4', name: 'SULFUR RIFT', colors: 4, swell: 1.85, current: 1.12, scrap: 1.4, flux: 2, crane: 1.05, atmoAlpha: 0.94, horizonTint: 0x5C8D8A, skyTint: 0x355E63, hazeTint: 0x9FB98C, lavaTint: 0xFFE9A0 },
+  { id: 'Z5', name: 'WHITE-HEAT CALDERA', colors: 4, swell: 1.55, current: 1.22, scrap: 1.75, flux: 1.2, crane: 1.1, atmoAlpha: 0.98, horizonTint: 0x777E88, skyTint: 0x3D4650, hazeTint: 0xB8C2CC, lavaTint: 0xB8F2FF },
 ] as const;
 export const AMBIENT = {
   hazeParallax: 0.05, farRidgeParallax: 0.14, cableParallax: 0.24,
   hazeAlphaMin: 0.05, hazeAlphaMax: 0.14,
   cableAlpha: 0.22, bucketAlpha: 0.22,
-  ashCount: 14,
-  sectorBlendSeconds: 4.5,
+  ashCount: 12,
+  sectorBlendSeconds: 5,
   portMoodRange: PORT_AHEAD_ALERT_METERS, portMoodAlpha: 0.16, portMoodBlend: 1.15,
   boostHazeAlpha: 0.12, boostHazeLift: 18,
   dangerVignetteAlpha: 0.34, dangerVignetteBlend: 4.5,
