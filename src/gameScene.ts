@@ -8,6 +8,7 @@ import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
 interface RippleVisual { sprite: Phaser.GameObjects.Image; age: number; }
 interface LavaSparkVisual { sprite: Phaser.GameObjects.Image; x: number; y: number; age: number; life: number; speed: number; }
+interface HullSizzleVisual { sprite: Phaser.GameObjects.Image; age: number; life: number; vx: number; vy: number; phase: number; }
 interface HeatWindStreak { x: number; y: number; length: number; speed: number; alpha: number; warm: boolean; }
 export type FailureReason = 'capsized' | 'overload' | 'stack';
 const UI_FONT = 'Inter, system-ui, -apple-system, sans-serif';
@@ -27,8 +28,11 @@ export class GameScene extends Phaser.Scene {
   private ripplePool: RippleVisual[] = [];
   private lavaSparkPool: LavaSparkVisual[] = [];
   private lavaSparkClock = 0;
+  private hullSizzlePool: HullSizzleVisual[] = [];
+  private hullSizzleClock = 0;
   private bowDropletClock = 0;
   private lavaFront!: Phaser.GameObjects.TileSprite;
+  private lavaVeil!: Phaser.GameObjects.TileSprite;
   private lavaGlowTile!: Phaser.GameObjects.TileSprite;
   private farCanyonTile!: Phaser.GameObjects.TileSprite;
   private farHazeTile!: Phaser.GameObjects.TileSprite;
@@ -200,7 +204,7 @@ export class GameScene extends Phaser.Scene {
     this.thrusterEmberClock = 0;
     this.planingPitch = 0;
     this.currentBoostMultiplier = 1;
-    this.lavaSparkClock = 0; this.bowDropletClock = 0;
+    this.lavaSparkClock = 0; this.hullSizzleClock = 0; this.bowDropletClock = 0;
     this.score = 0; this.totalWelds = 0; this.keyHintsAlpha = .82; this.combo = 1; this.overdriveUntil = 0;
     this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.rescuePromptShown = false; this.nextPortAt = PORT_INTERVAL; this.lastBridgeLeg = -1; this.gateX = -1000;
     this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false; this.portFlashIntensity = 0; this.activePopups = [];
@@ -275,6 +279,7 @@ export class GameScene extends Phaser.Scene {
     this.lavaTile = this.add.tileSprite(-128, LAYOUT.lavaY, GAME_WIDTH + 256, GAME_HEIGHT - LAYOUT.lavaY, 'lava-river').setOrigin(0).setDepth(2);
     this.waterlineReflection = this.add.image(BARGE_CENTER_X, LAYOUT.lavaY + 10, 'waterline-reflection').setDepth(2.2).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.2);
     this.lavaFront = this.add.tileSprite(-128, LAYOUT.lavaY - 12, GAME_WIDTH + 256, 48, 'lava-surface').setOrigin(0).setDepth(2.8);
+    this.lavaVeil = this.add.tileSprite(-128, LAYOUT.lavaY - 4, GAME_WIDTH + 256, GAME_HEIGHT, 'lava-veil').setOrigin(0).setDepth(6.5);
     this.bargeVisual = this.add.container(BARGE_CENTER_X, LAYOUT.bargeY);
     this.bargeHull = this.add.image(0, 0, 'barge-hull').setDisplaySize(LAYOUT.bargeWidth, LAYOUT.bargeHeight);
     this.loadBeacon = this.add.image(0, 0, 'warning-beacon').setDisplaySize(28, 28).setBlendMode(Phaser.BlendModes.ADD).setDepth(5).setVisible(false);
@@ -478,6 +483,10 @@ export class GameScene extends Phaser.Scene {
     this.lavaSparkPool = Array.from({ length: 36 }, () => ({
       sprite: this.add.image(-1000, -1000, 'foundry-spark').setVisible(false).setDepth(2.95).setBlendMode(Phaser.BlendModes.ADD),
       x: -1000, y: -1000, age: 99, life: 1, speed: 0,
+    }));
+    this.hullSizzlePool = Array.from({ length: 12 }, (_, index) => ({
+      sprite: this.add.image(-1000, -1000, 'hull-sizzle').setVisible(false).setDepth(6.6).setBlendMode(Phaser.BlendModes.ADD),
+      age: 1, life: 0.7, vx: 0, vy: 0, phase: index * 1.4,
     }));
     this.createDebrisPools();
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
@@ -1030,6 +1039,62 @@ export class GameScene extends Phaser.Scene {
         ctx.fillRect(x, y, 90, 4);
       }
     });
+    this.bakeCanvasTexture('lava-veil', 512, 768, (ctx) => {
+      const canvasW = ctx.canvas.width, canvasH = ctx.canvas.height;
+      const image = ctx.createImageData(canvasW, canvasH);
+      const stops = [
+        { d: 0, r: 255, g: 168, b: 58, a: 0 },
+        { d: 10, r: 255, g: 114, b: 20, a: 0.48 },
+        { d: 18, r: 255, g: 95, b: 10, a: 0.56 },
+        { d: 34, r: 255, g: 95, b: 10, a: 0.69 },
+        { d: 36, r: 230, g: 62, b: 5, a: 0.72 },
+        { d: 120, r: 173, g: 34, b: 2, a: 0.96 },
+        { d: 768, r: 173, g: 34, b: 2, a: 0.96 },
+      ];
+      const shifts = new Float32Array(canvasW);
+      for (let px = 0; px < canvasW; px += 1) {
+        const xLogical = ((px + 0.5) / canvasW) * 512;
+        shifts[px] = 4 + this.periodicHeight(xLogical, 512, 0.8) * 3;
+      }
+      for (let py = 0; py < canvasH; py += 1) {
+        const yLogical = ((py + 0.5) / canvasH) * 768;
+        for (let px = 0; px < canvasW; px += 1) {
+          const d = yLogical - shifts[px];
+          if (d <= 0) continue;
+          let seg = 0;
+          while (seg < stops.length - 2 && d > stops[seg + 1].d) seg += 1;
+          const s0 = stops[seg], s1 = stops[seg + 1];
+          const t = Phaser.Math.Clamp((d - s0.d) / (s1.d - s0.d), 0, 1);
+          let r = s0.r + (s1.r - s0.r) * t;
+          let g = s0.g + (s1.g - s0.g) * t;
+          let b = s0.b + (s1.b - s0.b) * t;
+          let a = s0.a + (s1.a - s0.a) * t;
+          const xNorm = (px + 0.5) / canvasW;
+          const band = Math.exp(-Math.pow((d - 24) / 40, 2));
+          const streak = 0.5 + 0.28 * Math.sin(xNorm * Math.PI * 8 + d * 0.09) + 0.22 * Math.sin(xNorm * Math.PI * 18 - d * 0.06 + 1.4);
+          const highlight = band * Math.pow(Math.max(0, streak), 2) * 0.14;
+          a = Phaser.Math.Clamp(a + (streak - 0.5) * 0.07 * band, 0, 0.96);
+          r = Phaser.Math.Clamp(r + 28 * highlight, 0, 255);
+          g = Phaser.Math.Clamp(g + 34 * highlight, 0, 255);
+          b = Phaser.Math.Clamp(b + 12 * highlight, 0, 255);
+          if (a <= 0.002) continue;
+          const index = (py * canvasW + px) * 4;
+          image.data[index] = Math.round(r);
+          image.data[index + 1] = Math.round(g);
+          image.data[index + 2] = Math.round(b);
+          image.data[index + 3] = Math.round(a * 255);
+        }
+      }
+      ctx.putImageData(image, 0, 0);
+    });
+    this.bakeCanvasTexture('hull-sizzle', 16, 16, (ctx) => {
+      const g = ctx.createRadialGradient(8, 8, 0, 8, 8, 8);
+      g.addColorStop(0, 'rgba(255,247,204,0.95)');
+      g.addColorStop(0.35, 'rgba(255,177,52,0.75)');
+      g.addColorStop(1, 'rgba(255,95,10,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 16, 16);
+    });
   }
   private bakeAmbientTextures(): void {
     this.bakeCanvasTexture('cavern-recess-far', 1024, 720, (ctx) => {
@@ -1334,6 +1399,8 @@ export class GameScene extends Phaser.Scene {
     this.lavaTile?.setPosition(-128, riverY).setSize(width + 256, Math.max(60, height - riverY));
     this.lavaGlowTile?.setPosition(-128, riverY).setSize(width + 256, Math.max(60, height - riverY));
     this.lavaFront?.setPosition(-128, riverY - 12).setSize(width + 256, 48);
+    const veilTopY = riverY - 4;
+    this.lavaVeil?.setPosition(-128, veilTopY).setSize(width + 256, Math.max(80, height - veilTopY + 8));
     this.farCanyonTile?.setPosition(-128, 0).setSize(width + 256, height);
     this.farHazeTile?.setPosition(-128, 0).setSize(width + 256, height);
     this.portHaze?.setPosition(-128, 0).setDisplaySize(width + 256, height);
@@ -1361,7 +1428,7 @@ export class GameScene extends Phaser.Scene {
   }
   private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
   private createDebrisPools(): void {
-    this.debrisPool = Array.from({ length: 64 }, () => this.add.image(-1000, -1000, `block-${COLORS[0]}`).setVisible(false).setDepth(10));
+    this.debrisPool = Array.from({ length: 64 }, () => this.add.image(-1000, -1000, `block-${COLORS[0]}`).setVisible(false).setDepth(6.2));
     const rippleTexture = 'lava-ripple';
     this.bakeCanvasTexture(rippleTexture, 96, 28, (ctx) => {
       const g = ctx.createRadialGradient(48, 14, 3, 48, 14, 46); g.addColorStop(0, 'rgba(255,239,142,.85)'); g.addColorStop(.3, 'rgba(255,122,0,.62)'); g.addColorStop(1, 'rgba(255,70,0,0)');
@@ -1824,6 +1891,7 @@ export class GameScene extends Phaser.Scene {
     this.lavaGlowTile?.setTint(lava);
     this.lavaTile?.setTint(lava);
     this.lavaFront?.setTint(lava);
+    this.lavaVeil?.setTint(lava);
     this.sectorBlendDirty = t < 1;
   }
   private updateDangerVignette(delta: number, loadRatio: number): void {
@@ -1897,6 +1965,8 @@ export class GameScene extends Phaser.Scene {
     this.lavaTile.tilePositionX += this.cruiseSpeed * 1.15 * dt;
     this.lavaFront.tilePositionX += this.cruiseSpeed * 1.45 * dt;
     this.lavaFront.setY(this.riverSurfaceY - 8 + Math.sin(timeMs * .0045) * (3.5 + this.swellIntensity * 3));
+    this.lavaVeil.tilePositionX += this.cruiseSpeed * 1.45 * dt;
+    this.lavaVeil.setY(this.riverSurfaceY - 4 + Math.sin(timeMs * .0045) * (3.5 + this.swellIntensity * 3));
 
     this.lavaSparkClock += dt;
     if (this.lavaSparkClock >= .08) {
@@ -1917,6 +1987,41 @@ export class GameScene extends Phaser.Scene {
       const fade = 1 - Phaser.Math.Clamp(spark.age / spark.life, 0, 1);
       spark.sprite.setPosition(spark.x, spark.y + Math.sin(timeMs * .008 + spark.y) * 1.5).setAlpha(fade);
       if (fade <= 0 || spark.x < -8) spark.sprite.setVisible(false);
+    }
+  }
+  private updateHullSizzle(dt: number, loadRatio: number): void {
+    if (this.gameOver) {
+      for (const fleck of this.hullSizzlePool) { fleck.age = fleck.life; fleck.sprite.setVisible(false); }
+      return;
+    }
+    const tiltDegrees = Math.abs(Phaser.Math.RadToDeg(this.barge.angle));
+    const active = loadRatio >= 0.5 || tiltDegrees >= 10;
+    this.hullSizzleClock -= dt;
+    if (active && this.hullSizzleClock <= 0) {
+      this.hullSizzleClock = 0.08 + Math.random() * 0.06;
+      const fleck = this.hullSizzlePool.find((entry) => entry.age >= entry.life);
+      if (fleck) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const contact = this.worldPosition(side * LAYOUT.bargeWidth * Phaser.Math.FloatBetween(0.28, 0.42), 24);
+        fleck.sprite.setVisible(true)
+          .setPosition(contact.x + Phaser.Math.Between(-5, 5), this.riverSurfaceY + Phaser.Math.FloatBetween(-3, 3))
+          .setTint(Phaser.Utils.Array.GetRandom([0xFFD166, 0xFFA12A, 0xFFE9A8]));
+        fleck.age = 0;
+        fleck.life = Phaser.Math.FloatBetween(0.45, 0.9);
+        fleck.vx = Phaser.Math.FloatBetween(-12, 6);
+        fleck.vy = Phaser.Math.FloatBetween(-34, -16);
+      }
+    }
+    for (const fleck of this.hullSizzlePool) {
+      if (fleck.age >= fleck.life) { fleck.sprite.setVisible(false); continue; }
+      fleck.age += dt;
+      if (fleck.age >= fleck.life) { fleck.sprite.setVisible(false); continue; }
+      const progress = fleck.age / fleck.life;
+      const flicker = 0.55 + 0.35 * Math.sin(this.visualTime * 18 + fleck.phase);
+      fleck.sprite
+        .setPosition(fleck.sprite.x + (fleck.vx - this.cruiseSpeed * 0.1) * dt, fleck.sprite.y + fleck.vy * dt)
+        .setAlpha(Math.pow(1 - progress, 1.3) * flicker)
+        .setScale(0.22 + progress * 0.28);
     }
   }
   private renderSpeedLines(dt = 0): void {
@@ -2525,6 +2630,7 @@ export class GameScene extends Phaser.Scene {
 
     this.bargeVisual.setDepth(3);
     const loadRatio = hullLoadRatio(this.blocks, this.criticalMass()), warning = loadRatio >= HULL_WARNING_RATIO;
+    this.updateHullSizzle(dt, loadRatio);
     const unbalanced = loadRatio >= AMBIENT.waterlineLoadWarn || Math.abs(this.barge.angle) >= Phaser.Math.DegToRad(AMBIENT.waterlineTiltWarnDeg);
     const reflectionAlpha = Phaser.Math.Clamp(0.14 + speedFactor * 0.12 + boostEnv * 0.4 + this.swellIntensity * 0.06, 0, 0.72);
     this.waterlineReflection.setPosition(this.bargeX, this.riverSurfaceY + 10 + Math.sin(this.visualTime * 1.7) * 2).setAlpha(reflectionAlpha);
