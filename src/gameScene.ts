@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { GOLD_FLUX_COLOR, HULLS, SECTOR_LENGTH, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, type HullId } from './config';
 import { audio } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
@@ -88,7 +89,7 @@ export class GameScene extends Phaser.Scene {
   private best = 0;
   private bestAtRunStart = 0;
   private overdriveUntil = 0;
-  private buoyancy = PHYSICS.buoyancy;
+  private buoyancy: number = PHYSICS.buoyancy;
   private centerPull: number = PHYSICS.centerPull;
   private cooldownScale = 1;
   private revived = false;
@@ -136,13 +137,23 @@ export class GameScene extends Phaser.Scene {
   private firstDeckBlock = false;
   private firstWeldPromptShown = false;
   private weldPrompt?: Phaser.GameObjects.Text;
+  private fluxDropCounter = 0;
+  private nextFluxAt = 10;
+  private streak = 1;
+  private sectorIndex = 0;
+  private gateClearedThisLeg = false;
+  private bridgeHitsThisLeg = 0;
+  private scrap = 0;
+  private hullId: HullId = 'standard';
+  private unlockedHulls: string[] = ['standard'];
+  private singleHint?: Phaser.GameObjects.Text;
 
   public constructor() { super('GameScene'); }
 
   public create(): void {
     this.tweens.killAll();
     this.time.removeAllEvents();
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume', 'selectHull']) this.events.off(event);
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
@@ -167,6 +178,11 @@ export class GameScene extends Phaser.Scene {
     this.autoDropDuration = AUTO_DROP_START_SECONDS; this.autoDropRemaining = AUTO_DROP_START_SECONDS; this.loadVentClock = 0; this.currentFailure = 'stack';
     this.currentColor = COLORS[0]; this.colorBag = []; this.hasValidWeld = false; this.dropInProgress = false;
     this.openingBlockIndex = 1; this.firstDeckBlock = false; this.firstWeldPromptShown = false; this.weldPrompt?.destroy(); this.weldPrompt = undefined;
+    this.fluxDropCounter = 0; this.nextFluxAt = 10; this.streak = 1; this.sectorIndex = 0; this.gateClearedThisLeg = false; this.bridgeHitsThisLeg = 0;
+    this.loadHullProgress();
+    const hull = this.hullConfig();
+    this.buoyancy = PHYSICS.buoyancy * hull.stability; this.centerPull = PHYSICS.centerPull * hull.weldPush;
+    this.singleHint?.setVisible(true).setAlpha(.8);
     this.cameras.main.setBackgroundColor(PALETTE.BG_OBSIDIAN);
     this.cameras.main.setZoom(1); this.cameras.main.resetFX();
     try { this.best = Number(globalThis.localStorage?.getItem(STORAGE_BEST_KEY) ?? 0) || 0; } catch { this.best = 0; }
@@ -251,7 +267,8 @@ export class GameScene extends Phaser.Scene {
     this.bowWakeRibbon = this.add.image(LAYOUT.bargeWidth * 0.36, 24, 'bow-wake-ribbon').setOrigin(0.5, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.8);
     this.thrusterGraphics = this.add.graphics();
     this.hullDynamicGraphics = this.add.graphics();
-    this.bargeVisual.add([this.sternWakeRibbon, this.thrusterGraphics, this.bargeHull, this.hullDynamicGraphics, this.bowWakeRibbon]);
+    this.bowWakeRibbon.setVisible(false).setAlpha(0);
+    this.bargeVisual.add([this.sternWakeRibbon, this.thrusterGraphics, this.bargeHull, this.hullDynamicGraphics]);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
     this.aimGraphics = this.add.graphics().setDepth(8);
@@ -263,9 +280,10 @@ export class GameScene extends Phaser.Scene {
     this.gateVisual = this.add.graphics().setPosition(-1000, 0).setDepth(5).setVisible(false);
     this.gateClearanceLabel = this.add.text(-1000, 0, '', { fontFamily: NUM_FONT, fontSize: '13px', color: '#FFE6A0', fontStyle: 'bold', backgroundColor: '#111722', padding: { x: 8, y: 3 } }).setOrigin(.5).setDepth(6).setVisible(false);
     const touchHints = this.sys.game.device.input.touch;
-    this.keyHints = (touchHints ? ['DRAG · AIM', 'TAP · DROP', 'TAP · SMASH'] : ['A/D · AIM', 'CLICK/S · DROP', 'SPACE · SMASH']).map((label) =>
-      this.add.text(0, 0, label, { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 9, y: 4 } }).setOrigin(.5).setDepth(5),
-    );
+    this.keyHints = [];
+    this.singleHint = this.add.text(GAME_WIDTH / 2, 208, touchHints ? 'DRAG TO AIM  ·  TAP TO DROP  ·  TAP TO SMASH' : 'A / D AIM  ·  CLICK / S DROP  ·  SPACE SMASH', {
+      fontFamily: UI_FONT, fontSize: '12px', color: '#CBD5E1', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 10, y: 4 },
+    }).setOrigin(.5).setDepth(5).setAlpha(.8);
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(6).setVisible(false));
     this.ghostSprite = this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(5).setAlpha(0.34).setVisible(false);
     this.weldSeams = Array.from({ length: 48 }, () => this.add.image(-1000, -1000, 'weld-seam').setBlendMode(Phaser.BlendModes.ADD).setDepth(8).setVisible(false));
@@ -368,6 +386,13 @@ export class GameScene extends Phaser.Scene {
     this.events.on('doubleScore', () => void this.doubleScore());
     this.events.on('mute', () => { audio.toggleMuted(); this.emitHud(); });
     this.events.on('requestHud', () => this.emitHud());
+    this.events.on('selectHull', () => {
+      this.loadHullProgress();
+      const hull = this.hullConfig();
+      this.buoyancy = PHYSICS.buoyancy * hull.stability;
+      this.centerPull = PHYSICS.centerPull * hull.weldPush;
+      this.emitHud();
+    });
     this.input.keyboard?.on('keydown', this.onKeyDown, this);
     this.input.keyboard?.on('keyup', this.onKeyUp, this);
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
@@ -388,7 +413,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume', 'selectHull']) this.events.off(event);
     this.input.removeAllListeners();
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
@@ -417,21 +442,37 @@ export class GameScene extends Phaser.Scene {
     const pierHeight = Math.max(40, pierBottomY - (beamY - 5));
     const pierX = half * .68;
     for (const x of [-pierX, pierX]) {
-      g.fillStyle(0x111923, 1).fillRect(x - 22, beamY - 5, 44, pierHeight);
-      g.fillStyle(0x46566b, 1).fillRect(x - 15, beamY, 8, Math.max(20, pierHeight - 8));
-      g.lineStyle(2, 0x8998a8, .95).strokeRect(x - 22, beamY - 5, 44, pierHeight);
-      g.fillStyle(0xff3428, .94).fillCircle(x, beamY + 25, 8);
-      g.fillStyle(0xffb24d, 1).fillCircle(x, beamY + 25, 3);
+      g.fillStyle(0x1A212D, 1).fillRect(x - 22, beamY - 5, 44, pierHeight);
+      g.fillStyle(0x2C3748, 1).fillRect(x - 15, beamY, 8, Math.max(20, pierHeight - 8));
+      g.lineStyle(2, 0x3B4A5E, 1).strokeRect(x - 22, beamY - 5, 44, pierHeight);
+      g.lineStyle(1.5, 0x2C3748, .95);
+      for (let y = beamY + 8; y < pierBottomY - 18; y += 34) {
+        g.lineBetween(x - 20, y, x + 20, y + 30); g.lineBetween(x + 20, y, x - 20, y + 30);
+      }
+      g.lineStyle(1, 0x475569, .9);
+      for (let y = beamY + 6; y < pierBottomY - 6; y += 22) { g.strokeCircle(x - 18, y, 1.6); g.strokeCircle(x + 18, y, 1.6); }
+      const strobe = .45 + .55 * Math.sin(this.visualTime * 5 + x * .02);
+      g.fillStyle(0x0B0F16, 1).fillCircle(x, beamY + 14, 6);
+      g.fillStyle(0xD97706, .4 + .5 * strobe).fillCircle(x, beamY + 14, 3);
     }
-    // The viaduct is a clean solid silhouette; no hangers or ceiling stick-lines cross the playfield.
-    g.fillStyle(0x241820, 1).fillRect(-half, beamY - 54, half * 2, 31);
-    g.fillStyle(0x712b29, 1).fillRect(-half, beamY - 54, half * 2, 8);
-    g.lineStyle(4, 0xff572f, 1).strokeRect(-half, beamY - 54, half * 2, 31);
-    g.fillStyle(0x131722, .98).fillRect(-half, beamY - 23, half * 2, 27);
-    g.fillStyle(0xff321f, .18 + .12 * Math.sin(this.visualTime * 14)).fillRect(-half, beamY + 3, half * 2, 12);
-    g.lineStyle(4, 0xff3d24, .85 + .15 * Math.sin(this.visualTime * 14)).lineBetween(-half, beamY + 5, half, beamY + 5);
-    g.lineStyle(2, 0xffbd62, .9).lineBetween(-half, beamY + 11, half, beamY + 11);
-    for (let x = -half + 18; x < half; x += 48) g.fillStyle(0xffb43b, .95).fillTriangle(x, beamY + 5, x + 14, beamY + 5, x + 7, beamY + 17);
+    g.fillStyle(0x1A212D, 1).fillRect(-half, beamY - 54, half * 2, 31);
+    g.fillStyle(0x2C3748, 1).fillRect(-half, beamY - 54, half * 2, 8);
+    g.lineStyle(2, 0x3B4A5E, 1).strokeRect(-half, beamY - 54, half * 2, 31);
+    g.lineStyle(1.5, 0x2C3748, .95);
+    for (let x = -half; x < half; x += 46) {
+      g.lineBetween(x, beamY - 52, x + 46, beamY - 25);
+      g.lineBetween(x + 46, beamY - 52, x, beamY - 25);
+    }
+    g.fillStyle(0x94A3B8, .8);
+    for (let x = -half + 16; x < half; x += 36) g.fillCircle(x, beamY - 48, 1.5);
+    g.fillStyle(0xD97706, .9).fillRect(-half, beamY - 25, half * 2, 7);
+    g.fillStyle(0x111722, .85);
+    for (let x = -half + 6; x < half; x += 32) g.fillRect(x, beamY - 25, 16, 7);
+    g.lineStyle(2, 0xDC2626, .85);
+    for (let x = -half; x < half; x += 26) {
+      g.lineStyle(2, (Math.floor((x + half) / 26) % 2 === 0) ? 0xDC2626 : 0xD97706, .85);
+      g.lineBetween(x, beamY + 5, Math.min(half, x + 14), beamY + 5);
+    }
     this.gateClearanceLabel?.setPosition(this.gateX, beamY - 39).setText(`LOW BRIDGE  ·  ${this.gateClearance} BLOCK CLEARANCE`).setVisible(true);
   }
   private harborHalfWidth(): number { return Math.min(260, this.viewportWidth * .29) + 40; }
@@ -444,76 +485,57 @@ export class GameScene extends Phaser.Scene {
     const pierX = Math.min(260, this.viewportWidth * .29);
     const outerPierHeight = Math.max(80, pierBottomY - (top + 34));
     const innerPierHeight = Math.max(80, pierBottomY - (top + 42));
-    const cyanPulse = .55 + .45 * Math.sin(this.visualTime * 6);
-    const goldPulse = .55 + .45 * Math.cos(this.visualTime * 6);
+    const amberPulse = .6 + .4 * Math.sin(this.visualTime * 3.4);
 
-    // Steel pilings anchored deep into the lava bed with alternating cyan & gold harbor docking strip lights.
+    // Twin lattice steel pilings grounded in the lava bed.
     for (const x of [-pierX, pierX]) {
-      g.fillStyle(0x111722, 1).fillRoundedRect(x - 31, top + 34, 62, outerPierHeight, 8);
-      g.fillStyle(0x1b2230, 1).fillRect(x - 25, top + 42, 50, innerPierHeight);
-      g.lineStyle(3, 0x334155, 1).strokeRect(x - 31, top + 34, 62, outerPierHeight);
-      g.lineStyle(2, 0x00b4d8, .55 + .25 * cyanPulse).lineBetween(x - 21, top + 46, x - 21, pierBottomY - 6);
-      g.lineStyle(2, 0x00b4d8, .35 + .2 * cyanPulse).lineBetween(x + 21, top + 46, x + 21, pierBottomY - 6);
-
-      let stripIndex = 0;
-      for (let y = top + 76; y < baseLavaSurfaceY - 22; y += 34) {
-        const isCyan = stripIndex % 2 === 0;
-        const wave = .42 + .58 * (.5 + .5 * Math.sin(this.visualTime * 7 - stripIndex * .85));
-        const podColor = isCyan ? 0x00e5ff : 0xffe066;
-        g.fillStyle(0x09111c, .96).fillRoundedRect(x - 10, y - 8, 20, 16, 4);
-        g.fillStyle(podColor, .25 * wave).fillCircle(x, y, 13);
-        g.fillStyle(podColor, .85 * wave).fillRoundedRect(x - 7, y - 4, 14, 8, 3);
-        g.fillStyle(0xffffff, .9 * wave).fillRect(x - 4, y - 1.5, 8, 3);
-        stripIndex += 1;
+      g.fillStyle(0x1A212D, 1).fillRect(x - 31, top + 34, 62, outerPierHeight);
+      g.fillStyle(0x2C3748, 1).fillRect(x - 25, top + 42, 50, innerPierHeight);
+      g.lineStyle(2, 0x3B4A5E, 1).strokeRect(x - 31, top + 34, 62, outerPierHeight);
+      g.lineStyle(1.5, 0x1A212D, 1);
+      for (let y = top + 56; y < pierBottomY - 24; y += 42) {
+        g.lineBetween(x - 26, y, x + 26, y + 36); g.lineBetween(x + 26, y, x - 26, y + 36);
       }
-
-      for (let y = baseLavaSurfaceY - 42; y < baseLavaSurfaceY - 12; y += 14) {
-        g.fillStyle((Math.floor(y / 14) % 2) ? 0x00e5ff : 0xf59e0b, .95).fillRect(x - 25, y, 50, 7);
-      }
-      g.fillStyle(0x334155, 1).fillRoundedRect(x - 40, top + 16, 80, 32, 6);
-      g.lineStyle(3, 0x00b4d8, .9).strokeRoundedRect(x - 40, top + 16, 80, 32, 6);
-      g.fillStyle(0x00e5ff, .22 + .1 * cyanPulse).fillEllipse(x, baseLavaSurfaceY - 10, 120, 36);
-      g.fillStyle(0xffe066, .2).fillEllipse(x, baseLavaSurfaceY - 14, 92, 26);
-      g.fillStyle(0x1b2230, 1).fillRoundedRect(x - 20, baseLavaSurfaceY - 108, 40, 76, 6);
-      g.lineStyle(3, 0x00e5ff, .9).strokeRoundedRect(x - 20, baseLavaSurfaceY - 108, 40, 76, 6);
-      g.fillStyle(0xffd166, .95).fillRoundedRect(x - 13, baseLavaSurfaceY - 98, 26, 11, 3);
-      g.fillStyle(0x00e5ff, .98).fillCircle(x, top + 83, 12).fillStyle(0xfff9df, 1).fillCircle(x, top + 83, 4);
-      for (const boltY of [top + 43, top + 69, baseLavaSurfaceY - 16]) g.fillStyle(0xcbd5e1, .95).fillCircle(x - 27, boltY, 2).fillCircle(x + 27, boltY, 2);
+      g.fillStyle(0x94A3B8, .9);
+      for (let y = top + 52; y < pierBottomY - 10; y += 24) { g.fillCircle(x - 27, y, 1.8); g.fillCircle(x + 27, y, 1.8); }
+      g.fillStyle(0x2C3748, 1).fillRoundedRect(x - 40, top + 16, 80, 32, 4);
+      g.lineStyle(2, 0x475569, 1).strokeRoundedRect(x - 40, top + 16, 80, 32, 4);
+      g.fillStyle(0x1A212D, 1).fillRoundedRect(x - 20, baseLavaSurfaceY - 108, 40, 76, 4);
+      g.lineStyle(2, 0x475569, 1).strokeRoundedRect(x - 20, baseLavaSurfaceY - 108, 40, 76, 4);
+      // Warm amber cabin window
+      g.fillStyle(0xD97706, .78 + .14 * amberPulse).fillRoundedRect(x - 13, baseLavaSurfaceY - 98, 26, 12, 2);
+      g.lineStyle(1, 0xFDBA74, .7).strokeRoundedRect(x - 13, baseLavaSurfaceY - 98, 26, 12, 2);
+      // Strobe lamp at piling head
+      const strobe = .45 + .55 * Math.sin(this.visualTime * 4 + x * .03);
+      g.fillStyle(0x0B0F16, 1).fillCircle(x, top + 83, 7);
+      g.fillStyle(0xF59E0B, .35 + .55 * strobe).fillCircle(x, top + 83, 3.5);
     }
 
-    // Animated cyan-and-gold arch beacon crown above the harbor gantry.
-    g.fillStyle(0x0b1624, 1).fillRoundedRect(-96, top - 24, 192, 34, { tl: 16, tr: 16, bl: 0, br: 0 });
-    g.lineStyle(3, 0x00e5ff, .85 + .15 * cyanPulse).strokeRoundedRect(-96, top - 24, 192, 34, { tl: 16, tr: 16, bl: 0, br: 0 });
-    g.lineStyle(2, 0xffe066, .8 + .2 * goldPulse).strokeRoundedRect(-88, top - 19, 176, 26, { tl: 12, tr: 12, bl: 0, br: 0 });
-    g.fillStyle(0x00e5ff, .25 + .25 * cyanPulse).fillCircle(0, top - 14, 24);
-    g.fillStyle(0xffe066, .75 + .25 * goldPulse).fillCircle(0, top - 14, 11);
-    g.fillStyle(0xffffff, .95).fillCircle(0, top - 14, 5);
-    for (const bx of [-pierX * .55, -58, 58, pierX * .55]) {
-      const alt = bx < 0 ? cyanPulse : goldPulse;
-      g.fillStyle(0x111722, 1).fillRect(bx - 6, top - 16, 12, 24);
-      g.fillStyle(0x00e5ff, .35 + .4 * alt).fillCircle(bx, top - 16, 11);
-      g.fillStyle(0xffe066, .85 * alt).fillCircle(bx, top - 16, 5);
+    // Overhead riveted steel truss with amber cabin window.
+    g.fillStyle(0x1A212D, 1).fillRect(-pierX - 8, top + 8, pierX * 2 + 16, 55);
+    g.fillStyle(0x2C3748, 1).fillRect(-pierX + 4, top + 14, pierX * 2 - 8, 40);
+    g.lineStyle(2, 0x3B4A5E, 1).strokeRect(-pierX - 8, top + 8, pierX * 2 + 16, 55);
+    g.lineStyle(1.5, 0x1A212D, 1);
+    for (let x = -pierX + 6; x < pierX - 8; x += 44) {
+      g.lineBetween(x, top + 14, x + 44, top + 54); g.lineBetween(x + 44, top + 14, x, top + 54);
     }
-
-    // Overhead crossbeam + backlit illuminated SMELTER PORT · HARBOR marquee plate.
-    g.fillStyle(0x111722, 1).fillRoundedRect(-pierX - 8, top + 8, pierX * 2 + 16, 55, 7);
-    g.fillStyle(0x1b2230, 1).fillRect(-pierX + 4, top + 14, pierX * 2 - 8, 40);
-    g.lineStyle(5, 0x334155, 1).strokeRoundedRect(-pierX - 8, top + 8, pierX * 2 + 16, 55, 7);
-    g.lineStyle(3, 0x00e5ff, .9).lineBetween(-pierX + 15, top + 12, pierX - 15, top + 12);
-    g.lineStyle(3, 0xf59e0b, 1).lineBetween(-pierX + 15, top + 58, pierX - 15, top + 58);
-    g.fillStyle(0x00e5ff, .12 + .08 * cyanPulse).fillRoundedRect(-132, top + 14, 264, 42, 8);
-    g.fillStyle(0x071829, .98).fillRoundedRect(-124, top + 18, 248, 34, 6);
-    g.lineStyle(2.5, 0x00e5ff, .95).strokeRoundedRect(-124, top + 18, 248, 34, 6);
-    g.lineStyle(1.5, 0xffe066, .9).strokeRoundedRect(-120, top + 21, 240, 28, 4);
-    for (let x = -pierX + 12; x <= pierX - 12; x += 32) {
-      if (Math.abs(x) > 128) g.fillStyle(0xcbd5e1, .95).fillCircle(x, top + 35, 2.5);
+    g.fillStyle(0x94A3B8, .85);
+    for (let x = -pierX + 14; x <= pierX - 14; x += 30) { g.fillCircle(x, top + 11, 1.8); }
+    g.fillStyle(0xD97706, .85).fillRect(-pierX + 8, top + 56, pierX * 2 - 16, 5);
+    // Recessed PORT plate
+    g.fillStyle(0x0B0F16, .96).fillRoundedRect(-102, top + 20, 204, 28, 4);
+    g.lineStyle(1.5, 0x475569, 1).strokeRoundedRect(-102, top + 20, 204, 28, 4);
+    g.lineStyle(1, 0xD97706, .8).strokeRoundedRect(-98, top + 23, 196, 22, 3);
+    g.fillStyle(0x94A3B8, .8);
+    for (let x = -pierX + 18; x <= pierX - 18; x += 34) {
+      if (Math.abs(x) > 108) g.fillCircle(x, top + 36, 1.8);
     }
-
-    // Overhead induction coils illuminating the vertical harvest spotlight.
+    // Overhead magnetic harvest coils (no glow blobs)
     for (const coilX of [-pierX * .5, 0, pierX * .5]) {
-      g.fillStyle(0x0b1624, 1).fillRoundedRect(coilX - 24, top + 58, 48, 12, 4);
-      g.fillStyle(0x00e5ff, .7 + .3 * cyanPulse).fillRoundedRect(coilX - 18, top + 62, 36, 5, 2);
-      g.fillStyle(0xffe066, .8 + .2 * goldPulse).fillCircle(coilX, top + 66, 5);
+      g.fillStyle(0x1A212D, 1).fillRoundedRect(coilX - 24, top + 60, 48, 12, 3);
+      g.lineStyle(1, 0x475569, 1).strokeRoundedRect(coilX - 24, top + 60, 48, 12, 3);
+      g.fillStyle(0xD97706, .55 + .25 * amberPulse).fillRect(coilX - 17, top + 64, 34, 4);
+      g.fillStyle(0xFBBF24, .75).fillCircle(coilX, top + 66, 2.5);
     }
   }
   private createCraftTextures(): void {
@@ -553,6 +575,36 @@ export class GameScene extends Phaser.Scene {
       ctx.strokeStyle = 'rgba(255,248,205,.95)'; ctx.lineWidth = 2; this.roundedPath(ctx, 8, 7, BLOCK_WIDTH - 16, BLOCK_HEIGHT - 14, 4); ctx.stroke();
       ctx.fillStyle = '#64748b'; ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1;
       for (const [x, y] of [[6, 6], [BLOCK_WIDTH - 6, 6], [6, BLOCK_HEIGHT - 6], [BLOCK_WIDTH - 6, BLOCK_HEIGHT - 6]]) { ctx.beginPath(); ctx.arc(x, y, 2.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+    });
+    this.bakeCanvasTexture('block-gold', BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => {
+      const cx = BLOCK_WIDTH / 2, cy = BLOCK_HEIGHT / 2;
+      ctx.shadowColor = GOLD_FLUX_COLOR; ctx.shadowBlur = 9;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i += 1) { const a = Math.PI / 4 * i + Math.PI / 8, x = cx + Math.cos(a) * 25, y = cy + Math.sin(a) * 20; if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+      ctx.closePath();
+      const g = ctx.createLinearGradient(0, 4, 0, BLOCK_HEIGHT - 4); g.addColorStop(0, '#FFF6C2'); g.addColorStop(.35, GOLD_FLUX_COLOR); g.addColorStop(.75, '#D97706'); g.addColorStop(1, '#78350F');
+      ctx.fillStyle = g; ctx.fill(); ctx.shadowBlur = 0;
+      ctx.strokeStyle = '#FEF3C7'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,.72)'; ctx.beginPath(); ctx.arc(cx - 6, cy - 5, 4, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#92400E'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2); ctx.stroke();
+    });
+    this.bakeCanvasTexture('ghost-block-gold', BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => {
+      ctx.fillStyle = GOLD_FLUX_COLOR; ctx.globalAlpha = .7; ctx.fillRect(7, 6, BLOCK_WIDTH - 14, BLOCK_HEIGHT - 12); ctx.globalAlpha = 1;
+      ctx.setLineDash([6, 4]); ctx.strokeStyle = '#FFFBEB'; ctx.lineWidth = 2; ctx.strokeRect(3, 3, BLOCK_WIDTH - 6, BLOCK_HEIGHT - 6); ctx.setLineDash([]);
+    });
+    this.bakeCanvasTexture('ingot-mega', BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => {
+      this.roundedPath(ctx, 2, 2, BLOCK_WIDTH - 4, BLOCK_HEIGHT - 4, 7);
+      const frame = ctx.createLinearGradient(0, 0, 0, BLOCK_HEIGHT); frame.addColorStop(0, '#78350F'); frame.addColorStop(.25, '#291708'); frame.addColorStop(1, '#0A0603'); ctx.fillStyle = frame; ctx.fill();
+      ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 2; ctx.stroke();
+      this.roundedPath(ctx, 8, 8, BLOCK_WIDTH - 16, BLOCK_HEIGHT - 16, 4);
+      const core = ctx.createLinearGradient(0, 8, 0, BLOCK_HEIGHT - 8); core.addColorStop(0, '#FFF7CC'); core.addColorStop(.35, '#FBBF24'); core.addColorStop(.7, '#F59E0B'); core.addColorStop(1, '#92400E'); ctx.fillStyle = core; ctx.fill();
+      ctx.fillStyle = '#FFFBEB'; ctx.beginPath(); ctx.arc(BLOCK_WIDTH / 2, BLOCK_HEIGHT / 2, 6, 0, Math.PI * 2); ctx.fill();
+    });
+    this.bakeCanvasTexture('ingot-gold', BLOCK_WIDTH, BLOCK_HEIGHT, (ctx) => {
+      this.roundedPath(ctx, 2, 2, BLOCK_WIDTH - 4, BLOCK_HEIGHT - 4, 7); ctx.fillStyle = '#3B2408'; ctx.fill();
+      ctx.strokeStyle = '#FCD34D'; ctx.lineWidth = 2; ctx.stroke();
+      this.roundedPath(ctx, 8, 8, BLOCK_WIDTH - 16, BLOCK_HEIGHT - 16, 4); ctx.fillStyle = GOLD_FLUX_COLOR; ctx.fill();
+      ctx.strokeStyle = '#FFFBEB'; ctx.lineWidth = 1.5; ctx.stroke();
     });
     this.bakeCanvasTexture('warning-beacon', 48, 48, (ctx) => { const g = ctx.createRadialGradient(24, 24, 2, 24, 24, 23); g.addColorStop(0, '#fff6e8'); g.addColorStop(.28, '#ff3448'); g.addColorStop(.66, 'rgba(255,35,54,.68)'); g.addColorStop(1, 'rgba(255,35,54,0)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 48, 48); });
     this.bakeCanvasTexture('barge-hull', LAYOUT.bargeWidth, LAYOUT.bargeHeight, (ctx) => {
@@ -800,40 +852,31 @@ export class GameScene extends Phaser.Scene {
       }
       ctx.globalAlpha = 1;
 
-      const cols = 16;
-      const cellW = 1024 / cols;
-      for (let row = 0; row < 4; row += 1) {
-        const cyBase = 24 + row * 38;
-        for (let col = 0; col < cols; col += 1) {
-          const seed = row * 31 + col * 17;
-          const jitterX = Math.sin(seed * 2.3) * 12;
-          const jitterY = Math.cos(seed * 1.9) * 8;
-          const cx = col * cellW + cellW * 0.5 + jitterX;
-          const cy = cyBase + jitterY;
-          const rx = 20 + Math.abs(Math.sin(seed * 3.1)) * 18;
-          const ry = 9 + Math.abs(Math.cos(seed * 2.7)) * 7;
-          const drawCrust = (offsetX: number): void => {
-            ctx.beginPath();
-            const pts = 7;
-            for (let p = 0; p < pts; p += 1) {
-              const a = (p / pts) * Math.PI * 2;
-              const rScale = 0.78 + 0.28 * Math.sin(seed + p * 2.4);
-              const px = cx + offsetX + Math.cos(a) * rx * rScale;
-              const py = cy + Math.sin(a) * ry * rScale;
-              if (p === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-            }
-            ctx.closePath();
-            ctx.fillStyle = row % 2 === 0 ? '#3F1005' : '#6E1D07';
-            ctx.fill();
-            ctx.strokeStyle = 'rgba(255, 136, 36, 0.48)';
-            ctx.lineWidth = 1.2;
-            ctx.stroke();
-          };
-          drawCrust(0);
-          if (cx - rx < 8) drawCrust(1024);
-          if (cx + rx > 1016) drawCrust(-1024);
+      // Smooth horizontal liquid streaks (no hard polygons)
+      const streaks = ['#5C1004', '#B82908', '#EE560C', '#FFAA2A'];
+      for (let layer = 0; layer < 4; layer += 1) {
+        const baseY = 26 + layer * 40;
+        ctx.strokeStyle = streaks[layer];
+        ctx.globalAlpha = 0.55 - layer * 0.06;
+        ctx.lineWidth = 8 - layer;
+        ctx.beginPath();
+        for (let x = 0; x <= 1024; x += 16) {
+          const y = baseY + Math.sin((x / 1024) * Math.PI * 4 + layer * 1.7) * 9 + Math.sin((x / 1024) * Math.PI * 10 + layer) * 3;
+          if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
+        ctx.stroke();
       }
+      for (let i = 0; i < 16; i += 1) {
+        const y = 22 + ((i * 37) % 140);
+        const x = (i * 149) % 1024;
+        const grad = ctx.createLinearGradient(x, y, x + 220, y);
+        grad.addColorStop(0, 'rgba(255,170,42,0)');
+        grad.addColorStop(.5, 'rgba(255,170,42,0.34)');
+        grad.addColorStop(1, 'rgba(255,170,42,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, 220, 3);
+      }
+      ctx.globalAlpha = 1;
     });
     this.bakeCanvasTexture('lava-surface', 1024, 48, (ctx) => {
       const gradient = ctx.createLinearGradient(0, 6, 0, 48);
@@ -853,17 +896,15 @@ export class GameScene extends Phaser.Scene {
       ctx.closePath();
       ctx.fill();
 
-      for (let i = 0; i < 28; i += 1) {
-        const x = (i / 28) * 1024;
-        const y = 15 + this.periodicHeight(x, 1024, 0.8) * 6;
-        ctx.fillStyle = i % 3 === 0 ? 'rgba(63, 16, 5, 0.82)' : 'rgba(255, 209, 102, 0.78)';
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + 18, y - 2);
-        ctx.lineTo(x + 24, y + 3);
-        ctx.lineTo(x + 5, y + 4);
-        ctx.closePath();
-        ctx.fill();
+      for (let i = 0; i < 12; i += 1) {
+        const x = (i / 12) * 1024;
+        const y = 17 + this.periodicHeight(x, 1024, 0.8) * 5;
+        const grad = ctx.createLinearGradient(x, y, x + 90, y);
+        grad.addColorStop(0, 'rgba(255, 170, 42, 0)');
+        grad.addColorStop(.5, i % 2 === 0 ? 'rgba(255, 209, 102, 0.55)' : 'rgba(92, 16, 4, 0.5)');
+        grad.addColorStop(1, 'rgba(255, 170, 42, 0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, y, 90, 4);
       }
     });
   }
@@ -889,22 +930,6 @@ export class GameScene extends Phaser.Scene {
       ctx.lineTo(1024, 720);
       ctx.closePath();
       ctx.fill();
-
-      for (const fallX of [240, 760]) {
-        const notchY = Math.round((330 + this.periodicHeight(fallX, 1024, 1.1) * 105) / 14) * 14;
-        const fallGrad = ctx.createLinearGradient(fallX - 18, notchY, fallX + 18, 600);
-        fallGrad.addColorStop(0, 'rgba(255, 138, 36, 0.24)');
-        fallGrad.addColorStop(0.45, 'rgba(255, 90, 0, 0.16)');
-        fallGrad.addColorStop(1, 'rgba(255, 90, 0, 0)');
-        ctx.fillStyle = fallGrad;
-        ctx.beginPath();
-        ctx.moveTo(fallX - 6, notchY + 4);
-        ctx.lineTo(fallX + 8, notchY + 4);
-        ctx.lineTo(fallX + 16, 610);
-        ctx.lineTo(fallX - 14, 610);
-        ctx.closePath();
-        ctx.fill();
-      }
 
       const horizonFog = ctx.createLinearGradient(0, 440, 0, 650);
       horizonFog.addColorStop(0, 'rgba(43, 18, 9, 0)');
@@ -996,6 +1021,7 @@ export class GameScene extends Phaser.Scene {
     this.railTile?.setPosition(-128, 86).setSize(width + 256, 20);
     this.hammer?.setPosition(this.craneX, LAYOUT.hammerY).setScale(Math.min(1, width / 900));
     this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], 116).setAlpha(this.keyHintsAlpha));
+    this.singleHint?.setPosition(width / 2, 206).setVisible(this.totalWelds === 0).setAlpha(.7);
     this.crane?.setY(LAYOUT.craneY);
     this.portAheadBadge?.setPosition(width - 18, riverY - 44);
     if (this.gateVisual?.visible && this.gateX >= -this.gateHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawGroundedGate();
@@ -1044,10 +1070,28 @@ export class GameScene extends Phaser.Scene {
     this.heatGlow = this.add.image(0, 78, 'heat-glow').setDisplaySize(90, 19).setBlendMode(Phaser.BlendModes.ADD);
     this.heatTrack = this.add.rectangle(0, 78, 76, 5, 0x111923, .96).setStrokeStyle(1, 0xd4e2ef, .9);
     this.heatFill = this.add.rectangle(-37, 78, 74, 3, 0xff8a24, 1).setOrigin(0, .5);
-    this.heldBlockSprite = this.add.image(0, 108, `block-${this.currentColor}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT);
+    this.heldBlockSprite = this.add.image(0, 108, this.blockTexture(this.currentColor)).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT);
     this.crane.add([this.heatGlow, this.heatTrack, this.heatFill, this.heldBlockSprite]);
     this.crane.setDepth(9);
   }
+  private loadHullProgress(): void {
+    try {
+      this.scrap = Math.max(0, Number(globalThis.localStorage?.getItem(STORAGE_SCRAP_KEY) ?? 0) || 0);
+      const rawHulls = JSON.parse(globalThis.localStorage?.getItem(STORAGE_HULLS_KEY) ?? '["standard"]') as unknown;
+      this.unlockedHulls = Array.isArray(rawHulls) ? rawHulls.filter((id): id is string => typeof id === 'string') : ['standard'];
+      if (!this.unlockedHulls.includes('standard')) this.unlockedHulls.unshift('standard');
+      const rawSelected = globalThis.localStorage?.getItem(STORAGE_SELECTED_HULL_KEY);
+      const selected = HULLS.find((entry) => entry.id === rawSelected && this.unlockedHulls.includes(entry.id));
+      this.hullId = (selected?.id ?? 'standard') as HullId;
+    } catch { this.scrap = 0; this.unlockedHulls = ['standard']; this.hullId = 'standard'; }
+  }
+  private hullConfig(): typeof HULLS[number] { return HULLS.find((entry) => entry.id === this.hullId) ?? HULLS[0]; }
+  private criticalMass(): number { return HULL_CRITICAL_MASS * this.hullConfig().maxLoad; }
+  private addScrap(amount: number): void {
+    this.scrap = Math.max(0, this.scrap + Math.floor(amount));
+    try { globalThis.localStorage?.setItem(STORAGE_SCRAP_KEY, String(this.scrap)); } catch { /* keep in memory */ }
+  }
+  private sectorFor(distance: number): number { return Math.min(SECTORS.length - 1, Math.floor(distance / SECTOR_LENGTH)); }
   private beginRun(): void {
     if (this.started) return;
     this.started = true; this.autoDropDuration = this.autoDropSeconds(); this.autoDropRemaining = this.autoDropDuration;
@@ -1081,9 +1125,18 @@ export class GameScene extends Phaser.Scene {
   private chooseColor(): string {
     const opening = [COLORS[0], COLORS[0], COLORS[1], COLORS[1]];
     if (this.openingBlockIndex < opening.length) return opening[this.openingBlockIndex++];
-    const unlocked = COLORS.filter((_, index) => this.totalWelds >= COLORS_UNLOCK_AT[index]);
+    const sector = SECTORS[this.sectorIndex];
+    const unlocked = COLORS.filter((_, index) => index < sector.colors);
+    this.colorBag = this.colorBag.filter((color) => (unlocked as readonly string[]).includes(color));
     if (!this.colorBag.length) this.colorBag = Phaser.Utils.Array.Shuffle([...unlocked, ...unlocked]);
     return this.colorBag.pop() ?? unlocked[0];
+  }
+  private blockTexture(color: string): string { return color === GOLD_FLUX_COLOR ? 'block-gold' : `block-${color}`; }
+  private ghostTexture(color: string): string { return color === GOLD_FLUX_COLOR ? 'ghost-block-gold' : `ghost-block-${color}`; }
+  private ingotTexture(block: Block): string {
+    if ((block.tier ?? 1) >= 3) return 'ingot-mega';
+    if (block.wildcard) return 'ingot-gold';
+    return `ingot-${block.color}`;
   }
   private autoDropSeconds(): number {
     if (this.distanceMeters < ONBOARDING_DISTANCE) return ONBOARDING_DROP_SECONDS;
@@ -1099,15 +1152,21 @@ export class GameScene extends Phaser.Scene {
     const row = this.blocks.filter((block) => block.col === col).length;
     if (row >= MAX_STACK_ROWS) { this.finishRun('stack'); return; }
     const color = this.currentColor;
+    const wildcard = color === GOLD_FLUX_COLOR;
     const landed = this.worldBlockPosition({ col, row });
-    this.blocks.push({ col, row, color, colorIndex: COLORS.indexOf(color as typeof COLORS[number]), mass: PHYSICS.standardMass });
+    this.blocks.push({ col, row, color, colorIndex: wildcard ? -1 : COLORS.indexOf(color as typeof COLORS[number]), mass: PHYSICS.standardMass, wildcard });
     this.collectThermalOrb(landed.x, landed.y);
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
     const impactMomentum = PHYSICS.standardMass * Math.max(240, (this.viewportHeight - landed.y) / .25);
-    const falling = this.add.image(landed.x, LAYOUT.craneY + 108, `block-${color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10);
+    const falling = this.add.image(landed.x, LAYOUT.craneY + 108, this.blockTexture(color)).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10);
     this.dropInProgress = true;
     this.score += RAW_CRATE_VALUE;
-    this.currentColor = this.chooseColor(); this.autoDropDuration = this.autoDropSeconds(); this.autoDropRemaining = this.autoDropDuration;
+    this.fluxDropCounter += 1;
+    const fluxInterval = this.sectorIndex >= 2 ? Phaser.Math.Between(7, 9) : Phaser.Math.Between(10, 12);
+    if (this.openingBlockIndex >= 4 && this.fluxDropCounter >= this.nextFluxAt) {
+      this.fluxDropCounter = 0; this.nextFluxAt = fluxInterval; this.currentColor = GOLD_FLUX_COLOR;
+    } else this.currentColor = this.chooseColor();
+    this.autoDropDuration = this.autoDropSeconds(); this.autoDropRemaining = this.autoDropDuration;
     this.time.delayedCall(100, () => this.drawCrane()); this.renderWorld(); this.emitHud();
     const dropDistance = Phaser.Math.Distance.Between(landed.x, LAYOUT.craneY + 108, landed.x, landed.y);
     const dropDuration = Math.min(DROP_DURATION_MS, Math.max(90, Math.sqrt(2 * dropDistance / DROP_ACCELERATION) * 1000));
@@ -1142,23 +1201,41 @@ export class GameScene extends Phaser.Scene {
     } });
     this.sparkEmitter.explode(35, this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale);
     audio.smash();
+    const preLoad = hullLoadRatio(this.blocks, this.criticalMass());
+    const preTilt = Math.abs(Phaser.Math.RadToDeg(this.barge.angle));
+    const clutch = preLoad >= 0.75 || preTilt >= 21;
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
-      for (const _cluster of result.clusters) {
+      let scoreGain = 0;
+      let megaCount = 0;
+      let topTier = 1;
+      const tierMult = this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
+      for (const cluster of result.clusters) {
+        const tier = cluster.length >= 4 ? 3 : cluster.length === 3 ? 2 : 1;
+        topTier = Math.max(topTier, tier);
+        if (tier === 3) megaCount += 1;
+        const mult = tier === 3 ? WELD_TIERS.mega.multiplier : tier === 2 ? WELD_TIERS.heavy.multiplier : WELD_TIERS.forged.multiplier;
+        scoreGain += FORGED_INGOT_VALUE * mult * tierMult;
         this.totalWelds += 1;
         if (this.totalWelds > 0 && this.totalWelds % 5 === 0) this.activateOverdrive();
       }
-      const scoreGain = FORGED_INGOT_VALUE * result.clusters.length * this.combo * (this.elapsed < this.overdriveUntil ? 2 : 1);
       this.score += scoreGain;
       this.triggerBoatSurge();
       // Prevent a weld surge from teleporting past an unvisited Smelter Port.
-      const surgeTarget = this.distanceMeters + SURGE_DISTANCE;
+      const surgeTarget = this.distanceMeters + SURGE_DISTANCE + (megaCount ? 40 : 0);
       this.distanceMeters = !this.portHarvested && !this.deliveryPort?.visible && this.distanceMeters < this.nextPortAt - 2
         ? Math.min(surgeTarget, this.nextPortAt - 2)
         : surgeTarget;
       this.blocks.forEach((block) => { block.row = Math.max(0, Math.floor(block.row * 0.78)); });
       this.settleAndRecount();
-      this.showRewardPopup(`+${scoreGain.toLocaleString('en-US')}  ·  FORGED x${result.blocksWelded}  ·  BOOST`, 0xF59E0B);
+      const tierLabel = topTier === 3 ? 'MEGA INGOT' : topTier === 2 ? 'HEAVY' : 'FORGED';
+      this.showRewardPopup(`+${Math.round(scoreGain).toLocaleString('en-US')}  ·  ${tierLabel} x${result.blocksWelded}  ·  BOOST`, topTier === 3 ? 0xFFD166 : 0xF59E0B);
+      if (clutch) { this.score += 400; this.addScrap(10); this.showRewardPopup('CLUTCH SAVE +400', 0x38BDF8); }
+      if (megaCount) {
+        if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
+        this.time.timeScale = .05;
+        this.hitStopTimer = setTimeout(() => { this.time.timeScale = 1; this.hitStopTimer = undefined; }, 120);
+      }
       this.combo = Math.min(10, this.combo + 1); this.barge.angularVelocity -= PHYSICS.smashImpulse * this.barge.angle;
       audio.weld(this.combo); this.events.emit('weld', result.blocksWelded);
       this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), this.bargeX, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale - BLOCK_ROW_STEP * this.worldScale);
@@ -1209,6 +1286,7 @@ export class GameScene extends Phaser.Scene {
     if (granted) {
       this.doubledScore = true;
       this.score *= 2; this.distanceMeters *= 2; this.best = Math.max(this.best, this.score);
+      this.addScrap(Math.floor(this.score / 100));
       try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* keep score for this run */ }
       this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart);
     }
@@ -1239,6 +1317,10 @@ export class GameScene extends Phaser.Scene {
     this.portAheadBadge?.setVisible(false);
     if (Math.abs(this.barge.angle) >= TIP_ANGLE) this.releaseDeckBlocks();
     gameplayStop(); audio.fail(); this.best = Math.max(this.best, this.score);
+    this.addScrap(Math.floor(this.score / 100) + this.streak * 10);
+    if (this.distanceMeters >= 500) this.addScrap(75);
+    if (this.score >= 5000) this.addScrap(75);
+    if (this.streak >= 2) this.addScrap(75);
     try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* best score remains available for this run */ }
     this.time.delayedCall(220, () => this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart));
   }
@@ -1249,7 +1331,7 @@ export class GameScene extends Phaser.Scene {
   private launchDebris(block: Block, position: { x: number; y: number }, vx: number, vy: number, angularVel: number): void {
     const sprite = this.debrisPool.find((candidate) => !this.debrisBodies.some((body) => body.sprite === candidate));
     if (!sprite) return;
-    sprite.setTexture(`block-${block.color}`).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(position.x, position.y).setRotation(this.barge.angle).setVisible(true);
+    sprite.setTexture(this.blockTexture(block.color)).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(position.x, position.y).setRotation(this.barge.angle).setVisible(true);
     this.debrisBodies.push({ x: position.x, y: position.y, vx, vy, rotation: this.barge.angle, angularVel, color: block.color, colorIndex: block.colorIndex, mass: block.mass, sprite });
   }
   private releaseDeckBlocks(): void {
@@ -1300,12 +1382,14 @@ export class GameScene extends Phaser.Scene {
     this.emitHud(); return true;
   }
   private triggerBoatSurge(): void {
-    triggerSpeedBoost(this.speedBoost, SURGE_SECONDS);
-    this.surgeUntil = Math.max(this.surgeUntil, this.elapsed + SURGE_SECONDS);
+    const duration = SURGE_SECONDS * this.hullConfig().boost;
+    triggerSpeedBoost(this.speedBoost, duration);
+    this.surgeUntil = Math.max(this.surgeUntil, this.elapsed + duration);
   }
   private updateBoatSurge(dt: number, timeMs: number): void {
     const boostForward = this.speedBoost.envelope * BOAT_SURGE_LUNGE_PX;
-    const waveSurge = Math.sin(timeMs * .0045) * BOAT_WAVE_SURGE_PX;
+    const swell = SECTORS[this.sectorIndex].swell;
+    const waveSurge = Math.sin(timeMs * .0045) * BOAT_WAVE_SURGE_PX * swell;
     stepBoatSurge(this.boatSurge, dt, boostForward + waveSurge);
     this.bargeX = this.baseAnchorX + this.boatSurge.offset;
   }
@@ -1432,10 +1516,15 @@ export class GameScene extends Phaser.Scene {
           this.boatSurge.velocity -= BRIDGE_RECOIL_PX * 3;
           this.bargeX = this.baseAnchorX + this.boatSurge.offset;
           this.speedDipUntil = this.elapsed + .85;
+          this.bridgeHitsThisLeg += 1; this.gateClearedThisLeg = true;
           this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 55);
           this.spawnLavaSplash(this.bargeX, this.riverSurfaceY - 8, 14);
           this.showRewardPopup(`BRIDGE STRUCK  ·  -${cut} CRATES`, 0xFB7185);
-        }
+        } else if (!this.gateClearedThisLeg && this.gateClearance - height <= 1) {
+          this.gateClearedThisLeg = true;
+          this.score += 300; this.addScrap(8);
+          this.showRewardPopup('RAZOR CLEAR +300', 0x38BDF8);
+        } else { this.gateClearedThisLeg = true; }
       }
       if (this.gateX < -gateMargin) {
         this.gateX = -1000; this.gateVisual.setVisible(false); this.gateClearanceLabel.setVisible(false);
@@ -1461,8 +1550,8 @@ export class GameScene extends Phaser.Scene {
       const y1 = Phaser.Math.Linear(coilY, floorY, t1);
       const w0 = Phaser.Math.Linear(curtainHalfTop, curtainHalfBottom, t0);
       const w1 = Phaser.Math.Linear(curtainHalfTop, curtainHalfBottom, t1);
-      const fade = (1 - t0 * .62) * (.038 + .018 * pulse + .16 * flashBoost);
-      beam.fillStyle(0x00d8ff, fade).fillPoints([
+      const fade = (1 - t0 * .62) * (.022 + .010 * pulse + .10 * flashBoost);
+      beam.fillStyle(0xD97706, fade).fillPoints([
         { x: this.harborX - w0, y: y0 },
         { x: this.harborX + w0, y: y0 },
         { x: this.harborX + w1, y: y1 },
@@ -1471,9 +1560,9 @@ export class GameScene extends Phaser.Scene {
     }
     for (const offset of [-pierX * .5, 0, pierX * .5]) {
       const x = this.harborX + offset;
-      const cyanAlpha = .065 + .025 * Math.sin(this.visualTime * 4.5 + offset * .02) + .22 * flashBoost;
-      const goldAlpha = .055 + .02 * Math.cos(this.visualTime * 4.5 + offset * .02) + .18 * flashBoost;
-      beam.fillStyle(0x00e5ff, cyanAlpha).fillPoints([
+      const cyanAlpha = .038 + .014 * Math.sin(this.visualTime * 4.5 + offset * .02) + .14 * flashBoost;
+      const goldAlpha = .032 + .012 * Math.cos(this.visualTime * 4.5 + offset * .02) + .12 * flashBoost;
+      beam.fillStyle(0xD97706, cyanAlpha).fillPoints([
         { x: x - 22, y: coilY },
         { x: x + 22, y: coilY },
         { x: x + 46, y: floorY },
@@ -1495,8 +1584,9 @@ export class GameScene extends Phaser.Scene {
     const showPortAhead = this.started && !this.gameOver && !this.portHarvested && distToPort <= PORT_AHEAD_ALERT_METERS && distToPort > -20 && portOffscreenRight;
     this.portAheadBadge?.setVisible(showPortAhead);
     if (showPortAhead && this.portAheadBadge) {
-      const pulse = .72 + .28 * Math.sin(this.visualTime * 7);
-      this.portAheadBadge.setPosition(this.viewportWidth - 18, this.riverSurfaceY - 44).setAlpha(pulse).setScale(1 + .035 * Math.sin(this.visualTime * 7));
+      const pulse = .86 + .14 * Math.sin(this.visualTime * 4);
+      this.portAheadText?.setText(`PORT ${Math.max(1, Math.ceil(distToPort))}m ▶`);
+      this.portAheadBadge.setPosition(this.viewportWidth - 18, this.riverSurfaceY - 44).setAlpha(pulse);
     }
 
     if (!this.deliveryPort?.visible && distToPort <= approachDistance) {
@@ -1523,9 +1613,9 @@ export class GameScene extends Phaser.Scene {
   private spawnHarvestBeam(x: number, y: number): void {
     const beam = this.add.graphics().setDepth(12).setBlendMode(Phaser.BlendModes.ADD);
     const coilY = this.riverSurfaceY - 486;
-    beam.fillStyle(0x00e5ff, .42).fillRect(x - 16, coilY, 32, Math.max(20, y - coilY));
-    beam.fillStyle(0xffe066, .65).fillRect(x - 7, coilY, 14, Math.max(20, y - coilY));
-    beam.fillStyle(0xffffff, .92).fillRect(x - 2, coilY, 4, Math.max(20, y - coilY));
+    beam.fillStyle(0xD97706, .30).fillRect(x - 16, coilY, 32, Math.max(20, y - coilY));
+    beam.fillStyle(0xF59E0B, .45).fillRect(x - 7, coilY, 14, Math.max(20, y - coilY));
+    beam.fillStyle(0xFFEDD5, .7).fillRect(x - 2, coilY, 4, Math.max(20, y - coilY));
     this.tweens.add({ targets: beam, alpha: 0, duration: 380, ease: 'Cubic.Out', onComplete: () => beam.destroy() });
   }
   private showRewardPopup(label: string, accentColor = 0xF59E0B): void {
@@ -1576,6 +1666,37 @@ export class GameScene extends Phaser.Scene {
     this.tweens.killTweensOf(this.barge);
     this.tweens.add({ targets: this.barge, angle: 0, duration: 750, ease: 'Cubic.Out' });
     const cargo = this.blocks.filter(isForgedIngot).sort((a, b) => b.row - a.row);
+    const pipCount = cargo.reduce((sum, block) => sum + ((block.tier ?? 1) >= 3 ? 2 : 1), 0);
+    if (pipCount >= 3) {
+      this.streak = Math.min(3, this.streak + 1);
+      const bonus = 400 * this.streak;
+      this.score += bonus;
+      this.addScrap(20 * this.streak);
+      this.showRewardPopup(`STREAK x${this.streak}  ·  +${bonus}  ·  QUOTA MET`, 0xFFD166);
+      this.steamEmitter.explode(18, this.bargeX, this.bargeVisual.y - 20);
+      this.sparkEmitter.explode(26, this.bargeX, this.bargeVisual.y - 30);
+    } else {
+      this.streak = 1;
+      this.showRewardPopup('QUOTA MISSED  ·  STREAK RESET', 0xFB7185);
+    }
+    if (this.bridgeHitsThisLeg === 0) {
+      this.score += 500; this.addScrap(15);
+      this.showRewardPopup('CLEAN RUN +500', 0x38BDF8);
+    }
+    this.bridgeHitsThisLeg = 0; this.gateClearedThisLeg = false;
+    const rawBlocks = this.blocks.filter((block) => !isForgedIngot(block));
+    if (rawBlocks.length) {
+      for (const block of rawBlocks) {
+        const position = this.worldBlockPosition(block);
+        this.launchDebris(block, position, Phaser.Math.Between(80, 200), Phaser.Math.Between(-120, -20), Phaser.Math.FloatBetween(-3, 3));
+      }
+      this.blocks = this.blocks.filter((block) => isForgedIngot(block));
+      settleBlocks(this.blocks);
+      const salvage = rawBlocks.length * 20;
+      this.score += salvage; this.addScrap(Math.floor(rawBlocks.length * 0.25));
+      this.showRewardPopup(`RAW SALVAGE +${salvage}`, 0x94A3B8);
+      this.renderWorld(); this.emitHud();
+    }
     cargo.forEach((block, index) => this.time.delayedCall(index * 110, () => {
       const currentIndex = this.blocks.indexOf(block);
       if (currentIndex < 0) return;
@@ -1626,9 +1747,15 @@ export class GameScene extends Phaser.Scene {
       weldCount,
       nextPort: this.nextPortAt,
       portProgress,
-      loadRatio: hullLoadRatio(this.blocks, HULL_CRITICAL_MASS),
+      loadRatio: hullLoadRatio(this.blocks, this.criticalMass()),
       boostRatio: activeBoostRatio,
       boostMultiplier: this.currentBoostMultiplier,
+      streak: this.streak,
+      quotaPips: Math.min(3, this.blocks.filter(isForgedIngot).reduce((sum, block) => sum + ((block.tier ?? 1) >= 3 ? 2 : 1), 0)),
+      scrap: this.scrap,
+      hull: this.hullId,
+      sector: SECTORS[this.sectorIndex].name,
+      sectorId: SECTORS[this.sectorIndex].id,
     });
     this.scene.get('UiScene')?.events.emit('weldReady', this.hasValidWeld, weldCount);
   }
@@ -1644,6 +1771,7 @@ export class GameScene extends Phaser.Scene {
       this.keyHintsAlpha = Math.max(0, this.keyHintsAlpha - delta * .32);
       this.keyHints.forEach((hint) => hint.setAlpha(this.keyHintsAlpha));
     }
+    this.singleHint?.setVisible(this.totalWelds === 0);
     this.farCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .12;
     this.midCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .32;
     this.nearCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .54;
@@ -1672,14 +1800,23 @@ export class GameScene extends Phaser.Scene {
     this.currentBoostMultiplier = (overdrive ? 2 : 1) * (surge ? BOOST_SPEED_MULTIPLIER : 1);
 
     if (this.started) {
+      const nextSector = this.sectorFor(this.distanceMeters);
+      if (nextSector !== this.sectorIndex) {
+        this.sectorIndex = nextSector;
+        const sector = SECTORS[nextSector];
+        this.colorBag = [];
+        this.addScrap(20);
+        this.showRewardPopup(`${sector.id}  ·  ${sector.name}`, 0x38BDF8);
+      }
+      const sector = SECTORS[this.sectorIndex];
       const cruise = { distanceMeters: this.distanceMeters, speed: this.cruiseSpeed };
-      stepCruise(cruise, delta, overdrive, surge, this.elapsed < this.speedDipUntil ? .48 : 1);
+      stepCruise(cruise, delta, overdrive, surge, (this.elapsed < this.speedDipUntil ? .48 : 1) * sector.current);
       this.distanceMeters = cruise.distanceMeters; this.cruiseSpeed = cruise.speed;
       this.advanceSmelterHarbor(delta);
       this.advanceThermalOrbs(delta);
     }
     const tipped = stepBarge(this.barge, this.blocks, delta, this.buoyancy, this.visualTime, this.riverSurfaceY - 24);
-    const loadRatio = hullLoadRatio(this.blocks, HULL_CRITICAL_MASS);
+    const loadRatio = hullLoadRatio(this.blocks, this.criticalMass());
     if (this.started && loadRatio >= 1) this.beginRescuePrompt('overload');
     if (this.started && loadRatio >= HULL_WARNING_RATIO) {
       this.loadVentClock += delta;
@@ -1750,10 +1887,7 @@ export class GameScene extends Phaser.Scene {
     const speedFactor = Phaser.Math.Clamp((this.cruiseSpeed - 90) / 220, 0.15, 1.35);
 
     // Animated stern & bow molten wake ribbons hugging the waterline
-    this.bowWakeRibbon
-      .setPosition(212, 24 + Math.sin(this.visualTime * 8) * 1.5)
-      .setScale(0.9 + speedFactor * 0.2 + boostEnv * 0.25, 0.85 + boostEnv * 0.3)
-      .setAlpha(0.65 + 0.18 * Math.sin(this.visualTime * 9) + boostEnv * 0.22);
+    this.bowWakeRibbon.setVisible(false).setAlpha(0);
     this.sternWakeRibbon
       .setPosition(-286, 28)
       .setScale(0.8 + speedFactor * 0.35 + boostEnv * 0.95, 0.78 + boostEnv * 0.58)
@@ -1827,7 +1961,7 @@ export class GameScene extends Phaser.Scene {
     }
 
     this.bargeVisual.setDepth(3);
-    const loadRatio = hullLoadRatio(this.blocks, HULL_CRITICAL_MASS), warning = loadRatio >= HULL_WARNING_RATIO;
+    const loadRatio = hullLoadRatio(this.blocks, this.criticalMass()), warning = loadRatio >= HULL_WARNING_RATIO;
     const beaconPosition = this.worldPosition(-LAYOUT.bargeWidth * .34, -17);
     this.loadBeacon.setPosition(beaconPosition.x, beaconPosition.y).setVisible(warning)
       .setAlpha(warning ? .5 + .5 * Math.sin(this.visualTime * 16) : 0);
@@ -1843,7 +1977,7 @@ export class GameScene extends Phaser.Scene {
       if (this.dropInProgress && index === this.blocks.length - 1) return;
       const position = this.worldBlockPosition(block);
       const sprite = this.blockSprites[index];
-      sprite.setTexture(isForgedIngot(block) ? `ingot-${block.color}` : `block-${block.color}`)
+      sprite.setTexture(isForgedIngot(block) ? this.ingotTexture(block) : this.blockTexture(block.color))
         .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale * (isForgedIngot(block) ? .72 : 1))
         .setPosition(position.x, position.y).setRotation(visualAngle).setVisible(true);
     });
@@ -1852,7 +1986,7 @@ export class GameScene extends Phaser.Scene {
     this.aimGraphics.clear();
     const bracket = 15 * this.worldScale, bx = ghostPosition.x, by = ghostPosition.y;
     const laneTop = LAYOUT.craneY + 134;
-    const wouldMatch = dropWouldMatch(this.blocks, targetCol, COLORS.indexOf(this.currentColor as typeof COLORS[number]));
+    const wouldMatch = this.currentColor === GOLD_FLUX_COLOR ? this.blocks.length > 0 : dropWouldMatch(this.blocks, targetCol, COLORS.indexOf(this.currentColor as typeof COLORS[number]));
     const laserColor = wouldMatch ? 0xFBBF24 : 0x38BDF8;
     const laserAlpha = wouldMatch ? (0.68 + 0.28 * Math.sin(this.visualTime * 10)) : 0.65;
     this.aimGraphics.lineStyle(2, laserColor, laserAlpha);
@@ -1879,7 +2013,7 @@ export class GameScene extends Phaser.Scene {
       this.aimGraphics.lineStyle(3.5 * this.worldScale, 0xFBBF24, pulse).strokeCircle(bx, by, 34 * this.worldScale);
       this.matchText.setPosition(bx, by - 38 * this.worldScale).setAlpha(.8 + .2 * Math.sin(this.visualTime * 10)).setVisible(true);
     } else this.matchText.setVisible(false);
-    this.ghostSprite.setTexture(`ghost-block-${this.currentColor}`).clearTint()
+    this.ghostSprite.setTexture(this.ghostTexture(this.currentColor)).clearTint()
       .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setPosition(ghostPosition.x, ghostPosition.y)
       .setRotation(visualAngle).setAlpha(.38).setVisible(true);
     if (this.weldPrompt?.active) {
