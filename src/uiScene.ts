@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { audio } from './audio';
-import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance } from './config';
+import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PERK_STRIP_SECONDS, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
 
@@ -36,9 +36,9 @@ export interface HudState {
   sectorId: string;
 }
 
-type OverlayMode = 'start' | 'pause' | 'rescue' | 'gameover' | 'perk' | undefined;
+type OverlayMode = 'start' | 'pause' | 'rescue' | 'gameover' | undefined;
 type GameOverState = { score: number; best: number; revived: boolean; doubled: boolean; distance: number; reason: FailureReason; newRecord: boolean };
-export interface PerkChoice { id: string; name: string; desc: string; stacks: number; }
+export interface PerkChoice { id: string; name: string; short: string; desc: string; stacks: number; }
 
 const STEEL = 0x0F172A;
 const STEEL_CARD = 0x162032;
@@ -103,7 +103,11 @@ export class UiScene extends Phaser.Scene {
   private lastMutedRendered?: boolean;
   private lastMusicMutedRendered?: boolean;
   private lastLayoutNarrow = false;
-  private perkChoices: PerkChoice[] = [];
+  private perkStrip?: Phaser.GameObjects.Container;
+  private perkStripChoices: PerkChoice[] = [];
+  private perkStripTimerFill?: Phaser.GameObjects.Rectangle;
+  private perkStripDuration = PERK_STRIP_SECONDS;
+  private perkStripRemaining = 0;
   private lastNextTexture = '';
   private lastBarsKey = '';
   private lastCooldownKey = '';
@@ -127,8 +131,13 @@ export class UiScene extends Phaser.Scene {
     this.overlay = undefined;
     this.overlayMode = undefined;
     this.gameOverState = undefined;
+    this.perkStrip?.destroy(true);
+    this.perkStrip = undefined;
+    this.perkStripTimerFill = undefined;
+    this.perkStripChoices = [];
+    this.perkStripRemaining = 0;
 
-    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked'];
+    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed'];
     oldEvents.forEach((event) => this.events.off(event));
 
     this.state = {
@@ -142,7 +151,6 @@ export class UiScene extends Phaser.Scene {
     this.lastNextTexture = '';
     this.lastBarsKey = '';
     this.lastCooldownKey = '';
-    this.perkChoices = [];
     this.buttonWeldState = undefined;
     this.dangerPulse = false;
     this.portNearPulse = false;
@@ -207,8 +215,9 @@ export class UiScene extends Phaser.Scene {
     this.events.on('port', (number: number, grand = false) => this.showNotice(`${grand ? 'GRAND SMELTER' : 'PORT'} ${number}  ·  EXTRACTOR ACTIVE`, grand ? 0xFFD166 : 0x38BDF8));
     this.events.on('danger', (danger: boolean) => this.tiltText.setColor(danger ? '#FB7185' : '#E2E8F0'));
     this.events.on('mutator', (name: string, detail = '') => this.showNotice(`${name}${detail ? `  ·  ${detail}` : ''}`, 0xFBBF24));
-    this.events.on('perkOffer', (choices: PerkChoice[]) => this.showPerkPicker(choices));
-    this.events.on('perkPicked', () => { if (this.overlayMode === 'perk') this.clearOverlay(); });
+    this.events.on('perkOffer', (choices: PerkChoice[]) => this.showPerkStrip(choices));
+    this.events.on('perkPicked', (label: string) => { this.dismissPerkStrip(); this.showNotice(label, 0xFBBF24); });
+    this.events.on('perkDismissed', () => this.dismissPerkStrip());
     this.events.on('gateHit', (cut: number) => this.showNotice(`BRIDGE STRUCK  ·  -${cut} CRATES`, 0xFB7185));
     this.events.on('overdrive', () => this.showNotice('BOILER OVERDRIVE  ·  2X POWER', 0x38BDF8));
     this.events.on('spectacle', (message: string) => this.showNotice(message, 0x38BDF8));
@@ -219,7 +228,7 @@ export class UiScene extends Phaser.Scene {
     this.events.on('paused', () => this.showPause());
     this.events.on('resumed', () => this.clearOverlay());
     this.events.on('rescuePrompt', () => { this.rescueExpiresAt = Date.now() + 3000; this.showRescuePrompt(); });
-    this.events.on('reset', () => { this.clearOverlay(); this.gameOverState = undefined; this.perkChoices = []; this.state.started = false; });
+    this.events.on('reset', () => { this.clearOverlay(); this.dismissPerkStrip(); this.gameOverState = undefined; this.state.started = false; });
 
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
     this.scale.off('resize', this.handleResize, this);
@@ -235,11 +244,12 @@ export class UiScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
-    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked']) {
+    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed']) {
       this.events.off(event);
     }
     this.input.keyboard?.off('keydown', this.onMenuKeyDown, this);
     this.scale.off('resize', this.handleResize, this);
+    this.destroyPerkStrip();
     this.clearOverlay();
   }
 
@@ -297,6 +307,9 @@ export class UiScene extends Phaser.Scene {
     this.updateButton(true);
     this.updateCooldown();
     this.drawPortAndTelemetryBars();
+    if (this.perkStripChoices.length && this.perkStripRemaining > 0) {
+      this.buildPerkStrip(this.perkStripChoices, this.perkStripRemaining, false);
+    }
 
     if (this.overlayMode) this.refreshOverlay();
   }
@@ -346,6 +359,13 @@ export class UiScene extends Phaser.Scene {
   }
 
   private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
+
+  public update(_time: number, deltaMs: number): void {
+    if (!this.perkStrip || !this.perkStripTimerFill || this.perkStripRemaining <= 0) return;
+    if (this.scene.isPaused('GameScene')) return;
+    this.perkStripRemaining = Math.max(0, this.perkStripRemaining - Math.min(deltaMs / 1000, 0.05));
+    this.perkStripTimerFill.setScale(Math.max(0, this.perkStripRemaining / this.perkStripDuration), 1);
+  }
 
   private setTextCached(target: Phaser.GameObjects.Text, value: string): void {
     if (target.text !== value) target.setText(value);
@@ -527,11 +547,6 @@ export class UiScene extends Phaser.Scene {
   private onMenuKeyDown(event: KeyboardEvent): void {
     if (event.repeat) return;
     const game = this.scene.get('GameScene');
-    if (this.overlayMode === 'perk') {
-      if (event.code === 'Digit1' || event.code === 'Numpad1') game.events.emit('pickPerk', 0);
-      else if (event.code === 'Digit2' || event.code === 'Numpad2') game.events.emit('pickPerk', 1);
-      return;
-    }
     if (event.code === 'Escape') {
       if (this.overlayMode === 'pause') game.events.emit('resume');
       else if (this.overlayMode === 'rescue') game.events.emit('skipRescue');
@@ -717,47 +732,95 @@ export class UiScene extends Phaser.Scene {
     this.addAction(this.overlay, cy + 170, doubled ? '2X SCRAP & SCORE CLAIMED' : '2X SCRAP & SCORE · WATCH AD', () => { if (!doubled) this.scene.get('GameScene').events.emit('doubleScore'); }, cardW - 52, 40);
   }
 
-  private showPerkPicker(choices: PerkChoice[]): void {
-    this.perkChoices = choices;
-    this.clearOverlay();
-    this.overlayMode = 'perk';
-    this.overlay = this.add.container(0, 0).setDepth(85);
-    const cx = this.width / 2, cy = this.height / 2;
-    const backdrop = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.6).setInteractive();
-    this.overlay.add(backdrop);
-    const headerY = Math.max(96, cy - 156);
-    this.overlay.add(this.add.text(cx, headerY, 'GRAND SMELTER  ·  RUN PERK', {
-      fontFamily: UI_FONT, fontSize: this.width < 520 ? '18px' : '22px', color: '#FFE08A', fontStyle: 'bold', letterSpacing: 1,
-    }).setOrigin(0.5));
-    this.overlay.add(this.add.text(cx, headerY + 28, 'CHOOSE ONE  ·  [1] / [2] OR TAP A CARD', {
-      fontFamily: NUM_FONT, fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1,
-    }).setOrigin(0.5));
-    const gap = 14;
-    const cardW = Math.min(212, (this.width - 44 - gap) / Math.max(1, choices.length));
-    const cardH = Math.min(184, Math.max(140, this.height * 0.3));
-    const cardY = cy + 22;
+  private showPerkStrip(choices: PerkChoice[]): void {
+    this.destroyPerkStrip();
+    this.perkStripChoices = choices.slice(0, 2);
+    this.perkStripDuration = PERK_STRIP_SECONDS;
+    this.perkStripRemaining = PERK_STRIP_SECONDS;
+    this.buildPerkStrip(this.perkStripChoices, this.perkStripRemaining, true);
+  }
+
+  private buildPerkStrip(choices: PerkChoice[], remaining: number, animateIn: boolean): void {
+    this.destroyPerkStrip();
+    if (!choices.length) return;
+    const compact = this.width < 520;
+    const startX = compact ? 8 : 14;
+    const targetY = HUD_HEIGHT + 8;
+    const container = this.add.container(startX, animateIn ? targetY - 16 : targetY).setDepth(40);
+    if (animateIn) container.setAlpha(0);
+    const gap = 7;
+    const pillH = 36;
+    const pillW = choices.map((choice) => {
+      const short = choice.short ?? choice.name;
+      const stack = `${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`;
+      const approxLabel = short.length * (compact ? 6.8 : 7.6);
+      const approxStack = stack.length * 5.9;
+      return Math.max(compact ? 116 : 132, 34 + approxLabel + 10 + approxStack + 10);
+    });
+    const totalW = pillW.reduce((sum, width) => sum + width, 0) + gap * (choices.length - 1);
+    const scale = Math.min(1, (this.width - startX * 2) / totalW);
+    container.setScale(scale);
     const game = this.scene.get('GameScene');
+    let cursorX = 0;
     choices.forEach((choice, index) => {
-      const x = cx + (index - (choices.length - 1) / 2) * (cardW + gap);
-      const card = this.add.rectangle(x, cardY, cardW, cardH, 0x0B1018, 0.98)
-        .setStrokeStyle(1.5, 0x2E3948, 1)
+      const width = pillW[index];
+      const bg = this.add.graphics();
+      bg.fillStyle(0x0D141F, 0.96).fillRoundedRect(cursorX, 0, width, pillH, 7);
+      bg.lineStyle(1, 0xA87828, 0.85).strokeRoundedRect(cursorX + 0.5, 0.5, width - 1, pillH - 1, 7);
+      bg.fillStyle(0x04070C, 0.55).fillRoundedRect(cursorX + 2, pillH - 5, width - 4, 3, 1.5);
+      bg.fillStyle(0x1B2635, 1).fillRoundedRect(cursorX + 7, 8, 20, 20, 5);
+      bg.lineStyle(1, 0xD9A441, 0.55).strokeRoundedRect(cursorX + 7, 8, 20, 20, 5);
+      const keyText = this.add.text(cursorX + 17, 18, String(index + 1), {
+        fontFamily: NUM_FONT, fontSize: '11px', color: '#FFE08A', fontStyle: 'bold',
+      }).setOrigin(0.5);
+      const short = choice.short ?? choice.name;
+      const labelText = this.add.text(cursorX + 34, 18, short, {
+        fontFamily: UI_FONT, fontSize: compact ? '11px' : '12px', color: '#F1F5F9', fontStyle: 'bold',
+      }).setOrigin(0, 0.5);
+      const stackText = this.add.text(cursorX + width - 8, 18, `${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`, {
+        fontFamily: NUM_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold',
+      }).setOrigin(1, 0.5);
+      const hit = this.add.rectangle(cursorX + width / 2, pillH / 2, width, pillH, 0x000000, 0.001)
         .setInteractive({ useHandCursor: true });
-      card.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); game.events.emit('pickPerk', index); });
-      const badgeX = x - cardW / 2 + 24, badgeY = cardY - cardH / 2 + 24;
-      const keyBadge = this.add.rectangle(badgeX, badgeY, 28, 22, 0x182230, 1).setStrokeStyle(1, 0x475569, 1);
-      const keyText = this.add.text(badgeX, badgeY, String(index + 1), {
-        fontFamily: NUM_FONT, fontSize: '12px', color: '#FFE08A', fontStyle: 'bold',
-      }).setOrigin(0.5);
-      const title = this.add.text(x, cardY - cardH / 2 + 62, choice.name, {
-        fontFamily: UI_FONT, fontSize: cardW < 170 ? '13px' : '15px', color: '#F8FAFC', fontStyle: 'bold', align: 'center',
-      }).setOrigin(0.5);
-      const desc = this.add.text(x, cardY + 6, choice.desc, {
-        fontFamily: UI_FONT, fontSize: '11px', color: '#AAB4C5', fontStyle: 'bold', align: 'center', wordWrap: { width: cardW - 28 },
-      }).setOrigin(0.5);
-      const stack = this.add.text(x, cardY + cardH / 2 - 20, `STACK ${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`, {
-        fontFamily: NUM_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold', letterSpacing: 1,
-      }).setOrigin(0.5);
-      this.overlay!.add([card, keyBadge, keyText, title, desc, stack]);
+      hit.on('pointerdown', (pointer: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
+        event?.stopPropagation();
+        if (pointer.button !== 0) return;
+        audio.unlock();
+        audio.playUiClick();
+        game.events.emit('pickPerk', index);
+      });
+      container.add([bg, keyText, labelText, stackText, hit]);
+      cursorX += width + gap;
+    });
+    const track = this.add.rectangle(0, pillH + 7, totalW, 3, 0x1E293B, 0.9).setOrigin(0, 0.5);
+    const timerFill = this.add.rectangle(0, pillH + 7, totalW, 3, 0xFBBF24, 0.95).setOrigin(0, 0.5);
+    timerFill.setScale(Phaser.Math.Clamp(remaining / Math.max(0.1, this.perkStripDuration), 0, 1), 1);
+    container.add([track, timerFill]);
+    this.perkStrip = container;
+    this.perkStripTimerFill = timerFill;
+    if (animateIn) {
+      this.tweens.add({ targets: container, y: targetY, alpha: 1, duration: 180, ease: 'Cubic.Out' });
+    }
+  }
+
+  private destroyPerkStrip(): void {
+    if (this.perkStrip) this.tweens.killTweensOf(this.perkStrip);
+    this.perkStrip?.destroy(true);
+    this.perkStrip = undefined;
+    this.perkStripTimerFill = undefined;
+  }
+
+  private dismissPerkStrip(): void {
+    const strip = this.perkStrip;
+    this.perkStrip = undefined;
+    this.perkStripTimerFill = undefined;
+    this.perkStripChoices = [];
+    this.perkStripRemaining = 0;
+    if (!strip) return;
+    this.tweens.killTweensOf(strip);
+    this.tweens.add({
+      targets: strip, y: strip.y - 10, alpha: 0, duration: 170, ease: 'Cubic.In',
+      onComplete: () => strip.destroy(true),
     });
   }
 
@@ -767,7 +830,6 @@ export class UiScene extends Phaser.Scene {
     if (mode === 'start') this.showStartScreen();
     else if (mode === 'pause') this.showPause();
     else if (mode === 'rescue') this.showRescuePrompt();
-    else if (mode === 'perk') this.showPerkPicker(this.perkChoices);
     else if (mode === 'gameover' && this.gameOverState) {
       const g = this.gameOverState;
       this.showGameOver(g.score, g.best, g.revived, g.doubled, g.distance, g.reason, g.newRecord);
