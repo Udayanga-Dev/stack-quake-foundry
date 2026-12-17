@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_BOOST_MULTIPLIER, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { GOLD_FLUX_COLOR, HULLS, SECTOR_LENGTH, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, type HullId } from './config';
-import { audio } from './audio';
+import { audio, type SmashTier } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
 import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
 
@@ -188,7 +188,7 @@ export class GameScene extends Phaser.Scene {
   public create(): void {
     this.tweens.killAll();
     this.time.removeAllEvents();
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume', 'selectHull']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull']) this.events.off(event);
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
@@ -495,15 +495,18 @@ export class GameScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', this.handleResize, this));
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
     this.scene.launch('UiScene');
+    audio.setMusicPaused(false);
+    audio.setMotionState({ speedNorm: 0, boostActive: false, dangerLevel: 0, sectorIndex: 0, combo: 1 });
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
     this.events.on('play', () => this.beginRun());
-    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.heldAimDirection = 0; gameplayStop(); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
-    this.events.on('resume', () => { this.scene.resume(); gameplayStart(); this.scene.get('UiScene')?.events.emit('resumed'); });
+    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
+    this.events.on('resume', () => { this.scene.resume(); gameplayStart(); audio.setMusicPaused(false); this.scene.get('UiScene')?.events.emit('resumed'); });
     this.events.on('revive', () => void this.revive());
     this.events.on('skipRescue', () => this.skipRescue());
     this.events.on('doubleScore', () => void this.doubleScore());
     this.events.on('mute', () => { audio.toggleMuted(); this.emitHud(); });
+    this.events.on('music', () => { audio.toggleMusicMuted(); this.emitHud(); });
     this.events.on('requestHud', () => this.emitHud());
     this.events.on('selectHull', () => {
       this.loadHullProgress();
@@ -515,13 +518,20 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard?.on('keydown', this.onKeyDown, this);
     this.input.keyboard?.on('keyup', this.onKeyUp, this);
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (!this.gameOver) this.aimTargetX = this.snapAim(pointer.x);
+      if (this.gameOver) return;
+      const nextAim = this.snapAim(pointer.x);
+      if (nextAim !== this.aimTargetX) {
+        audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
+        this.aimTargetX = nextAim;
+      }
     });
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       audio.unlock();
       if (this.gameOver) return;
       if (pointer.button === 2) { this.smash(); return; }
-      this.aimTargetX = this.snapAim(pointer.x); this.aimX = this.aimTargetX;
+      const nextAim = this.snapAim(pointer.x);
+      if (nextAim !== this.aimTargetX) audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
+      this.aimTargetX = nextAim; this.aimX = this.aimTargetX;
       this.craneX = this.aimTargetX;
       this.beginRun();
       this.dropBlock();
@@ -532,7 +542,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'requestHud', 'play', 'pause', 'resume', 'selectHull']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull']) this.events.off(event);
     this.input.removeAllListeners();
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
@@ -1493,6 +1503,8 @@ export class GameScene extends Phaser.Scene {
   private sectorFor(distance: number): number { return Math.min(SECTORS.length - 1, Math.floor(distance / SECTOR_LENGTH)); }
   private beginRun(): void {
     if (this.started) return;
+    audio.unlock();
+    audio.setMusicPaused(false);
     this.started = true; this.autoDropDuration = this.autoDropSeconds(); this.autoDropRemaining = this.autoDropDuration;
     gameplayStart(); this.scene.get('UiScene')?.events.emit('runStarted'); this.emitHud();
   }
@@ -1514,12 +1526,19 @@ export class GameScene extends Phaser.Scene {
   private stepAimColumn(direction: number): void {
     const column = this.targetColumn();
     const next = Phaser.Math.Clamp(column + direction, 0, GRID_COLUMNS - 1);
+    if (next !== column) audio.playMove(this.columnNorm(next));
     this.aimTargetX = this.bargeX + cellCenterX(next) * this.worldScale;
   }
   private snapAim(x: number): number {
     const spacing = CELL_SIZE * this.worldScale;
     const col = Phaser.Math.Clamp(Math.round((x - this.bargeX) / spacing + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
     return this.bargeX + cellCenterX(col) * this.worldScale;
+  }
+  private aimColumnFor(aimX: number): number {
+    return Phaser.Math.Clamp(Math.round((aimX - this.bargeX) / (CELL_SIZE * this.worldScale) + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
+  }
+  private columnNorm(col: number): number {
+    return GRID_COLUMNS <= 1 ? 0 : (col / (GRID_COLUMNS - 1)) * 2 - 1;
   }
   private chooseColor(): string {
     const opening = [COLORS[0], COLORS[0], COLORS[1], COLORS[1]];
@@ -1556,13 +1575,14 @@ export class GameScene extends Phaser.Scene {
   private dropBlock(): void {
     if (this.gameOver) return;
     if (this.dropInProgress) { this.bufferedDropUntil = Date.now() + INPUT_BUFFER_MS; return; }
-    if (!this.started) { this.started = true; gameplayStart(); }
+    if (!this.started) { audio.unlock(); audio.setMusicPaused(false); this.started = true; gameplayStart(); }
     const col = this.targetColumn();
     const row = this.blocks.filter((block) => block.col === col).length;
     if (row >= MAX_STACK_ROWS) { this.finishRun('stack'); return; }
     const color = this.currentColor;
     const wildcard = color === GOLD_FLUX_COLOR;
     const landed = this.worldBlockPosition({ col, row });
+    audio.playDrop();
     this.blocks.push({ col, row, color, colorIndex: wildcard ? -1 : COLORS.indexOf(color as typeof COLORS[number]), mass: PHYSICS.standardMass, wildcard });
     this.collectThermalOrb(landed.x, landed.y);
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
@@ -1574,6 +1594,7 @@ export class GameScene extends Phaser.Scene {
     const fluxInterval = this.sectorIndex >= 2 ? Phaser.Math.Between(7, 9) : Phaser.Math.Between(10, 12);
     if (this.openingBlockIndex >= 4 && this.fluxDropCounter >= this.nextFluxAt) {
       this.fluxDropCounter = 0; this.nextFluxAt = fluxInterval; this.currentColor = GOLD_FLUX_COLOR;
+      audio.playFluxSpawn();
     } else this.currentColor = this.chooseColor();
     this.autoDropDuration = this.autoDropSeconds(); this.autoDropRemaining = this.autoDropDuration;
     this.time.delayedCall(100, () => this.drawCrane()); this.renderWorld(); this.emitHud();
@@ -1584,7 +1605,8 @@ export class GameScene extends Phaser.Scene {
       this.firstDeckBlock = true;
       applyLandingImpulse(this.barge, impactMomentum, col);
       this.spawnLavaSplash(landed.x, this.riverSurfaceY - 8, 10);
-      audio.land();
+      const stackRows = this.blocks.reduce((maxRow, block) => Math.max(maxRow, block.row + 1), 0);
+      audio.playLand(hullLoadRatio(this.blocks, this.criticalMass()), Math.min(1, stackRows / Math.max(1, MAX_STACK_ROWS)));
       if (!this.firstWeldPromptShown && findWeldClusters(this.blocks).length) this.showFirstWeldPrompt();
       this.renderWorld(); this.emitHud();
       if (this.bufferedDropUntil >= Date.now()) { this.bufferedDropUntil = 0; this.dropBlock(); }
@@ -1609,10 +1631,10 @@ export class GameScene extends Phaser.Scene {
       this.tweens.add({ targets: this.hammer, y: LAYOUT.hammerY, duration: 260, ease: 'Cubic.Out' });
     } });
     this.sparkEmitter.explode(35, this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale);
-    audio.smash();
     const preLoad = hullLoadRatio(this.blocks, this.criticalMass());
     const preTilt = Math.abs(Phaser.Math.RadToDeg(this.barge.angle));
     const clutch = preLoad >= 0.75 || preTilt >= 21;
+    const fluxInWeld = findWeldClusters(this.blocks).some((cluster) => cluster.some((block) => block.wildcard || block.color === GOLD_FLUX_COLOR));
     const result = weldBlocks(this.blocks, this.centerPull);
     if (result.blocksWelded) {
       let scoreGain = 0;
@@ -1628,6 +1650,7 @@ export class GameScene extends Phaser.Scene {
         this.totalWelds += 1;
         if (this.totalWelds > 0 && this.totalWelds % 5 === 0) this.activateOverdrive();
       }
+      const smashTier: SmashTier = topTier === 3 ? 'mega' : topTier === 2 ? 'heavy' : 'forged';
       this.score += scoreGain;
       this.triggerBoatSurge();
       // Prevent a weld surge from teleporting past an unvisited Smelter Port.
@@ -1640,16 +1663,19 @@ export class GameScene extends Phaser.Scene {
       const tierLabel = topTier === 3 ? 'MEGA INGOT' : topTier === 2 ? 'HEAVY' : 'FORGED';
       this.showRewardPopup(`+${Math.round(scoreGain).toLocaleString('en-US')}  ·  ${tierLabel} x${result.blocksWelded}  ·  BOOST`, topTier === 3 ? 0xFFD166 : 0xF59E0B);
       this.triggerWeldReaction(topTier);
-      if (clutch) { this.score += 400; this.addScrap(10); this.showRewardPopup('CLUTCH SAVE +400', 0x38BDF8); }
+      if (clutch) { this.score += 400; this.addScrap(10); this.showRewardPopup('CLUTCH SAVE +400', 0x38BDF8); audio.playClutchSave(); }
       if (megaCount) {
         if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
         this.time.timeScale = .05;
         this.hitStopTimer = setTimeout(() => { this.time.timeScale = 1; this.hitStopTimer = undefined; }, 120);
       }
       this.combo = Math.min(10, this.combo + 1); this.barge.angularVelocity -= PHYSICS.smashImpulse * this.barge.angle;
-      audio.weld(this.combo); this.events.emit('weld', result.blocksWelded);
+      audio.playSmash(this.combo, smashTier);
+      if (fluxInWeld) audio.playFluxMatch();
+      this.events.emit('weld', result.blocksWelded);
       this.sparkEmitter.explode(VFX.sparkCount * Math.min(3, result.clusters.length), this.bargeX, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale - BLOCK_ROW_STEP * this.worldScale);
     } else {
+      audio.playSmash(this.combo, 'noWeld');
       this.combo = 1; this.barge.angularVelocity -= PHYSICS.missImpulse * this.barge.angle;
     }
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
@@ -1672,6 +1698,7 @@ export class GameScene extends Phaser.Scene {
     this.tweens.killTweensOf(this.bargeVisual); this.bargeVisual.setY(this.barge.y).setAlpha(1);
     this.blocks = this.blocks.filter((block) => block.row < Math.max(0, GRID_ROWS - 2));
     this.hasValidWeld = findWeldClusters(this.blocks).some((cluster) => cluster.length >= 2);
+    audio.setMusicPaused(false);
     this.scene.get('UiScene').events.emit('revived'); gameplayStart(); this.emitHud();
   }
   private skipRescue(): void {
@@ -1711,6 +1738,7 @@ export class GameScene extends Phaser.Scene {
     this.speedBoost = { timer: 0, duration: SURGE_SECONDS, envelope: 0 };
     this.thrusterEmberClock = 0;
     this.planingPitch = 0;
+    audio.setMusicPaused(false);
     this.scene.get('UiScene')?.events.emit('reset');
     this.retries += 1;
     this.tweens.killAll(); this.time.removeAllEvents();
@@ -1727,7 +1755,9 @@ export class GameScene extends Phaser.Scene {
     this.gameOver = true; this.sinking = true; this.currentFailure = reason;
     this.portAheadBadge?.setVisible(false);
     if (Math.abs(this.barge.angle) >= TIP_ANGLE) this.releaseDeckBlocks();
-    gameplayStop(); audio.fail(); this.best = Math.max(this.best, this.score);
+    gameplayStop(); audio.setMusicPaused(true);
+    if (reason === 'capsized') audio.playCapsize(); else audio.fail();
+    this.best = Math.max(this.best, this.score);
     this.addScrap(Math.floor(this.score / 100) + this.streak * 10);
     if (this.distanceMeters >= 500) this.addScrap(75);
     if (this.score >= 5000) this.addScrap(75);
@@ -1789,7 +1819,7 @@ export class GameScene extends Phaser.Scene {
     const [orb] = this.thermalOrbs.splice(index, 1); orb.sprite.destroy();
     this.score += 250; this.blocks.forEach((block) => { block.mass *= .9; });
     this.triggerBoatSurge();
-    this.sparkEmitter.explode(24, x, y); audio.overdrive();
+    this.sparkEmitter.explode(24, x, y); audio.playOrbPickup();
     this.showRewardPopup('+250  ·  SURGE  ·  -10% LOAD', 0x38BDF8);
     this.emitHud(); return true;
   }
@@ -1949,7 +1979,17 @@ export class GameScene extends Phaser.Scene {
     if (this.ambientAudioClock < 0.12) return;
     this.ambientAudioClock = 0;
     const speedRatio = Phaser.Math.Clamp(this.cruiseSpeed / 225, 0, 1.3);
-    audio.updateAmbient(speedRatio, this.speedBoost.envelope);
+    const loadDanger = Phaser.Math.Clamp((hullLoadRatio(this.blocks, this.criticalMass()) - 0.5) / 0.34, 0, 1);
+    const tiltDanger = Phaser.Math.Clamp((Math.abs(Phaser.Math.RadToDeg(this.barge.angle)) - 10) / 15, 0, 1);
+    const dangerLevel = Math.max(loadDanger, tiltDanger);
+    audio.setMotionState({
+      speedNorm: speedRatio,
+      boostActive: this.speedBoost.envelope > 0.02 || this.elapsed < this.overdriveUntil,
+      dangerLevel,
+      sectorIndex: this.sectorIndex,
+      combo: this.combo,
+    });
+    if (this.started && !this.gameOver && !this.rescuePrompt && dangerLevel > 0.7) audio.playWarning(dangerLevel);
   }
   private triggerWeldReaction(tier: number): void {
     const heavy = tier >= 2;
@@ -2112,7 +2152,7 @@ export class GameScene extends Phaser.Scene {
 
     if (this.gateVisual.visible) {
       this.gateX -= this.cruiseSpeed * delta * ENVIRONMENT_SCROLL_FACTOR;
-      if (!this.bridgeWhooshPlayed && this.gateX <= this.bargeX) { this.bridgeWhooshPlayed = true; audio.whoosh(); }
+      if (!this.bridgeWhooshPlayed && this.gateX <= this.bargeX) { this.bridgeWhooshPlayed = true; audio.playBridgeWhoosh(); }
       this.drawGroundedGate();
       const remaining = Math.max(0, (this.gateX - this.bargeX) / ENV_PX_PER_METER);
       this.scene.get('UiScene')?.events.emit('gate', this.gateClearance, remaining);
@@ -2138,10 +2178,12 @@ export class GameScene extends Phaser.Scene {
           this.bridgeHitsThisLeg += 1; this.gateClearedThisLeg = true;
           this.cameras.main.shake(280, .012); this.sparkEmitter.explode(38, this.bargeX, this.bargeVisual.y - 55);
           this.spawnLavaSplash(this.bargeX, this.riverSurfaceY - 8, 14);
+          audio.playBridgeHit();
           this.showRewardPopup(`BRIDGE STRUCK  ·  -${cut} CRATES`, 0xFB7185);
         } else if (!this.gateClearedThisLeg && this.gateClearance - height <= 1) {
           this.gateClearedThisLeg = true;
           this.score += 300; this.addScrap(8);
+          audio.playRazorClear();
           this.showRewardPopup('RAZOR CLEAR +300', 0x38BDF8);
         } else { this.gateClearedThisLeg = true; }
       }
@@ -2217,6 +2259,7 @@ export class GameScene extends Phaser.Scene {
         this.harborX = Math.max(this.viewportWidth + harborMargin, exactHarborX);
         this.portHarvested = false;
         this.deliveryPort?.setVisible(true); this.deliveryBeam?.setVisible(true); this.portLabel.setVisible(true);
+        audio.playPortApproach();
       }
     }
     if (!this.deliveryPort?.visible) return;
@@ -2300,7 +2343,6 @@ export class GameScene extends Phaser.Scene {
     this.events.emit('port', this.activePortNumber);
     this.showRewardPopup(`PORT ${this.activePortNumber}  ·  EXTRACTOR ACTIVE`, 0x38BDF8);
     this.steamEmitter.explode(14, this.bargeX, this.riverSurfaceY - 486);
-    audio.whoosh();
     this.barge.angularVelocity = 0;
     this.tweens.killTweensOf(this.barge);
     this.tweens.add({ targets: this.barge, angle: 0, duration: 750, ease: 'Cubic.Out' });
@@ -2321,6 +2363,7 @@ export class GameScene extends Phaser.Scene {
       this.streak = 1;
       this.showRewardPopup('QUOTA MISSED  ·  STREAK RESET', 0xFB7185);
     }
+    audio.playPortQuota(pipCount >= 3, this.streak);
     if (this.bridgeHitsThisLeg === 0) {
       this.score += 500; this.addScrap(15);
       this.showRewardPopup('CLEAN RUN +500', 0x38BDF8);
@@ -2335,7 +2378,7 @@ export class GameScene extends Phaser.Scene {
       const payout = 500 * (index + 1);
       this.score += payout;
       this.portFlashIntensity = Math.min(1.25, this.portFlashIntensity + .35);
-      audio.delivery(index);
+      audio.playPortHarvest(index);
       this.spawnHarvestBeam(position.x, position.y);
       this.sparkEmitter.explode(16, position.x, position.y);
       this.steamEmitter.explode(6, position.x, position.y);
@@ -2371,6 +2414,7 @@ export class GameScene extends Phaser.Scene {
       cooldown: this.smashClock / (HAMMER_COOLDOWN * this.cooldownScale),
       welds: this.totalWelds,
       muted: audio.isMuted,
+      musicMuted: audio.isMusicMuted,
       nextColor: this.currentColor,
       hasValidWeld: this.hasValidWeld,
       weldCount,

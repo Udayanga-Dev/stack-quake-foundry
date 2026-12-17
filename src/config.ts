@@ -62,6 +62,10 @@ export const AUDIO = {
   ambientBaseHz: 150, ambientSpeedHz: 260, ambientBoostHz: 420, ambientMaxHz: 900,
   ambientHumHz: 52, ambientRumbleGain: 0.045, ambientHumGain: 0.014,
   whooshStartHz: 380, whooshPeakHz: 940, whooshEndHz: 260, whooshDuration: 0.62,
+  reverbSeconds: 0.55, reverbWet: 0.18,
+  sectorBpm: [96, 108, 122] as const,
+  musicDuckDb: 5, musicPauseCutoffHz: 280,
+  warningIntervalSeconds: 1.45,
 } as const;
 export const VFX = {
   sparkCount: 22, sparkLifeMin: 150, sparkLifeMax: 430, sparkSpeedMin: 55, sparkSpeedMax: 230,
@@ -123,6 +127,8 @@ export const AMBIENT = {
   waterlineLoadWarn: 0.75, waterlineTiltWarnDeg: 21,
 } as const;
 export const STORAGE_SCRAP_KEY = 'stack-quake-foundry-scrap';
+export const STORAGE_SFX_MUTED_KEY = 'stack-quake-foundry-sfx-muted';
+export const STORAGE_MUSIC_MUTED_KEY = 'stack-quake-foundry-music-muted';
 export const STORAGE_HULLS_KEY = 'stack-quake-foundry-unlocked-hulls';
 export const STORAGE_SELECTED_HULL_KEY = 'stack-quake-foundry-selected-hull';
 export const HULLS = [

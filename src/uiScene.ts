@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { audio } from './audio';
 import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
@@ -14,6 +15,7 @@ export interface HudState {
   cooldown: number;
   welds: number;
   muted: boolean;
+  musicMuted: boolean;
   nextColor: string;
   hasValidWeld: boolean;
   weldCount: number;
@@ -61,6 +63,8 @@ export class UiScene extends Phaser.Scene {
   private bestText!: Phaser.GameObjects.Text;
   private pauseButton!: Phaser.GameObjects.Rectangle;
   private pauseIcon!: Phaser.GameObjects.Graphics;
+  private musicButton!: Phaser.GameObjects.Rectangle;
+  private musicIcon!: Phaser.GameObjects.Graphics;
   private soundButton!: Phaser.GameObjects.Rectangle;
   private soundIcon!: Phaser.GameObjects.Graphics;
 
@@ -92,11 +96,12 @@ export class UiScene extends Phaser.Scene {
   private rescueExpiresAt = 0;
   private rescueProgress?: Phaser.GameObjects.Rectangle;
   private lastMutedRendered?: boolean;
+  private lastMusicMutedRendered?: boolean;
   private lastLayoutNarrow = false;
 
   private state: HudState = {
     score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
-    started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00B4D8',
+    started: false, cooldown: 0, welds: 0, muted: false, musicMuted: false, nextColor: '#00B4D8',
     hasValidWeld: false, weldCount: 0, nextPort: 500, portProgress: 0, loadRatio: 0,
     boostRatio: 0, boostMultiplier: 1, streak: 1, quotaPips: 0, scrap: 0, hull: 'standard',
     sector: 'SLAG CANAL', sectorId: 'S1',
@@ -118,7 +123,7 @@ export class UiScene extends Phaser.Scene {
 
     this.state = {
       score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
-      started: false, cooldown: 0, welds: 0, muted: false, nextColor: '#00B4D8',
+      started: false, cooldown: 0, welds: 0, muted: false, musicMuted: audio.isMusicMuted, nextColor: '#00B4D8',
       hasValidWeld: false, weldCount: 0, nextPort: 500, portProgress: 0, loadRatio: 0,
       boostRatio: 0, boostMultiplier: 1, streak: 1, quotaPips: 0, scrap: 0, hull: 'standard',
       sector: 'SLAG CANAL', sectorId: 'S1',
@@ -127,6 +132,7 @@ export class UiScene extends Phaser.Scene {
     this.dangerPulse = false;
     this.portNearPulse = false;
     this.lastMutedRendered = undefined;
+    this.lastMusicMutedRendered = undefined;
 
     this.headerBar = this.add.rectangle(GAME_WIDTH / 2, HUD_HEIGHT / 2, GAME_WIDTH, HUD_HEIGHT, 0x080C14, 0.82).setDepth(-20);
     this.hudModules = this.add.graphics().setDepth(-19);
@@ -149,17 +155,20 @@ export class UiScene extends Phaser.Scene {
     this.tiltText = this.add.text(0, 0, 'TILT 0°', { fontFamily: UI_FONT, fontSize: '12px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
     this.speedText = this.add.text(0, 0, '110 KT', { fontFamily: UI_FONT, fontSize: '12px', color: '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
 
-    // Right: BEST + PAUSE + MUTE
+    // Right: BEST + PAUSE + MUSIC + MUTE
     this.bestCaption = this.add.text(0, 0, 'BEST', { fontFamily: UI_FONT, fontSize: '11px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(1, 0.5);
     this.bestText = this.add.text(0, 0, '000,000', { fontFamily: UI_FONT, fontSize: '16px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(1, 0.5);
     this.sectorText = this.add.text(0, 0, 'S1 · SLAG CANAL', { fontFamily: UI_FONT, fontSize: '12px', color: '#94A3B8', fontStyle: 'bold' }).setOrigin(1, 0.5);
     this.scrapText = this.add.text(0, 0, 'SCRAP 0', { fontFamily: UI_FONT, fontSize: '12px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(1, 0.5);
     this.pauseButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
     this.pauseIcon = this.add.graphics().setDepth(1);
-    this.pauseButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('pause'));
+    this.pauseButton.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('pause'); });
+    this.musicButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
+    this.musicIcon = this.add.graphics().setDepth(1);
+    this.musicButton.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('music'); });
     this.soundButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
     this.soundIcon = this.add.graphics().setDepth(1);
-    this.soundButton.on('pointerdown', () => this.scene.get('GameScene').events.emit('mute'));
+    this.soundButton.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('mute'); });
 
     // Bottom forged-steel Smash / Weld button
     this.smashButton = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 74).setDepth(20);
@@ -251,11 +260,12 @@ export class UiScene extends Phaser.Scene {
 
     // Right
     const rightEdge = width - (compact ? 8 : 16);
-    const soundX = rightEdge - 18, pauseX = soundX - 42, btnY = 32;
+    const soundX = rightEdge - 18, pauseX = soundX - 42, musicX = pauseX - 42, btnY = 32;
     this.pauseButton?.setPosition(pauseX, btnY).setSize(36, 36);
+    this.musicButton?.setPosition(musicX, btnY).setSize(36, 36);
     this.soundButton?.setPosition(soundX, btnY).setSize(36, 36);
-    this.drawButtonIcons(pauseX, btnY, soundX, btnY, this.state.muted);
-    const bestX = pauseX - 22;
+    this.drawButtonIcons(pauseX, btnY, musicX, btnY, soundX, btnY, this.state.muted, this.state.musicMuted);
+    const bestX = musicX - 22;
     this.bestCaption?.setPosition(bestX, 11).setVisible(!narrow);
     this.bestText?.setPosition(bestX, 27).setVisible(!narrow);
     this.sectorText?.setPosition(bestX, 46).setVisible(!narrow);
@@ -271,11 +281,26 @@ export class UiScene extends Phaser.Scene {
     if (this.overlayMode) this.refreshOverlay();
   }
 
-  private drawButtonIcons(pauseX: number, pauseY: number, soundX: number, soundY: number, muted: boolean): void {
+  private drawButtonIcons(pauseX: number, pauseY: number, musicX: number, musicY: number, soundX: number, soundY: number, muted: boolean, musicMuted: boolean): void {
     this.pauseIcon.clear();
     this.pauseIcon.fillStyle(0xF8FAFC, 1);
     this.pauseIcon.fillRoundedRect(pauseX - 6, pauseY - 8, 4, 16, 1.5);
     this.pauseIcon.fillRoundedRect(pauseX + 2, pauseY - 8, 4, 16, 1.5);
+
+    this.musicIcon.clear();
+    this.musicIcon.fillStyle(musicMuted ? 0x94A3B8 : 0xF8FAFC, 1);
+    this.musicIcon.fillCircle(musicX - 5.5, musicY + 5, 3);
+    this.musicIcon.fillCircle(musicX + 5.5, musicY + 3, 3);
+    this.musicIcon.fillRect(musicX - 3.4, musicY - 8, 1.9, 13);
+    this.musicIcon.fillRect(musicX + 7.6, musicY - 10, 1.9, 13);
+    this.musicIcon.fillRect(musicX - 3.4, musicY - 8, 12.9, 3.2);
+    if (musicMuted) {
+      this.musicIcon.lineStyle(2, 0xFB7185, 1);
+      this.musicIcon.lineBetween(musicX + 4, musicY - 7, musicX + 11, musicY + 6);
+    } else {
+      this.musicIcon.fillStyle(0x38BDF8, 0.95);
+      this.musicIcon.fillCircle(musicX + 11.5, musicY - 7.5, 1.4);
+    }
 
     this.soundIcon.clear();
     this.soundIcon.fillStyle(muted ? 0x94A3B8 : 0xF8FAFC, 1);
@@ -297,6 +322,7 @@ export class UiScene extends Phaser.Scene {
       this.soundIcon.strokePath();
     }
     this.lastMutedRendered = muted;
+    this.lastMusicMutedRendered = musicMuted;
   }
 
   private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
@@ -348,10 +374,10 @@ export class UiScene extends Phaser.Scene {
       this.speedText.setText(`${Math.round(state.speed)} KT`).setColor('#E2E8F0');
     }
 
-    if (this.lastMutedRendered !== state.muted) {
+    if (this.lastMutedRendered !== state.muted || this.lastMusicMutedRendered !== state.musicMuted) {
       const rightEdge = this.width - (this.width < 520 ? 8 : 16);
-      const soundX = rightEdge - 18;
-      this.drawButtonIcons(soundX - 42, 32, soundX, 32, state.muted);
+      const soundX = rightEdge - 18, pauseX = soundX - 42, musicX = pauseX - 42;
+      this.drawButtonIcons(pauseX, 32, musicX, 32, soundX, 32, state.muted, state.musicMuted);
     }
 
     this.drawPortAndTelemetryBars(nearPort);
@@ -490,7 +516,7 @@ export class UiScene extends Phaser.Scene {
       fontStyle: 'bold',
       align: 'center',
     }).setOrigin(0.5);
-    bg.on('pointerdown', action);
+    bg.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); action(); });
     parent.add([bg, text]);
   }
 
@@ -501,7 +527,7 @@ export class UiScene extends Phaser.Scene {
     const cx = this.width / 2, cy = this.height / 2;
     const cardW = Math.min(470, this.width - 28), cardH = Math.min(410, this.height - 28);
     const backdrop = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.62).setInteractive();
-    backdrop.on('pointerdown', () => this.scene.get('GameScene').events.emit('play'));
+    backdrop.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('play'); });
     this.overlay.add(backdrop);
     this.panel(this.overlay, cx, cy, cardW, cardH, GOLD);
     this.overlay.add(this.add.text(cx, cy - cardH * 0.34, 'STACK-QUAKE FOUNDRY', {
@@ -547,8 +573,10 @@ export class UiScene extends Phaser.Scene {
         .setStrokeStyle(1.5, selected ? 0xFCD34D : unlocked ? 0x475569 : affordable ? 0x38BDF8 : 0x334155, 1)
         .setInteractive({ useHandCursor: unlocked || affordable });
       bg.on('pointerdown', () => {
+        audio.unlock();
         let next = this.readHullProgress();
         if (unlocked || next.scrap >= hull.cost) {
+          audio.playUiClick();
           if (!unlocked) next = { ...next, scrap: next.scrap - hull.cost, unlocked: [...next.unlocked, hull.id] };
           try {
             globalThis.localStorage?.setItem(STORAGE_HULLS_KEY, JSON.stringify(next.unlocked));
@@ -556,6 +584,7 @@ export class UiScene extends Phaser.Scene {
             globalThis.localStorage?.setItem(STORAGE_SCRAP_KEY, String(next.scrap));
           } catch { /* storage may be unavailable */ }
           this.scene.get('GameScene').events.emit('selectHull');
+          if (!unlocked) audio.playHullUnlock();
           this.refreshOverlay();
         }
       });
