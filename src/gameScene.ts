@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LEG_MAX_METERS, BRIDGE_LEG_MIN_METERS, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_POST_PORT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, BRIDGE_SPAWN_MAX_LEG_PROGRESS, CELL_SIZE, COLORS, COLORS_UNLOCK_AT, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_STACK_ROWS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PHYSICS, PORT_AHEAD_ALERT_METERS, PORT_INTERVAL, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
 import { GOLD_FLUX_COLOR, HULLS, SECTOR_LENGTH, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, type HullId } from './config';
 import { audio } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
@@ -317,8 +317,29 @@ export class GameScene extends Phaser.Scene {
       ctx.lineTo(0, 30);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = 'rgba(255,244,184,0.65)';
-      ctx.fillRect(36, 19, 136, 5);
+      const highlight = ctx.createLinearGradient(36, 0, 176, 0);
+      highlight.addColorStop(0, 'rgba(255,244,184,0)');
+      highlight.addColorStop(0.45, 'rgba(255,244,184,0.45)');
+      highlight.addColorStop(1, 'rgba(255,244,184,0.65)');
+      ctx.fillStyle = highlight;
+      ctx.fillRect(36, 19, 140, 5);
+      ctx.globalCompositeOperation = 'destination-in';
+      const fadeLeft = ctx.createLinearGradient(0, 0, 180, 0);
+      fadeLeft.addColorStop(0, 'rgba(0,0,0,0)');
+      fadeLeft.addColorStop(0.3, 'rgba(0,0,0,0.82)');
+      fadeLeft.addColorStop(0.58, 'rgba(0,0,0,1)');
+      fadeLeft.addColorStop(1, 'rgba(0,0,0,1)');
+      ctx.fillStyle = fadeLeft;
+      ctx.fillRect(0, 0, 180, 44);
+      const fadeVertical = ctx.createLinearGradient(0, 0, 0, 44);
+      fadeVertical.addColorStop(0, 'rgba(0,0,0,0)');
+      fadeVertical.addColorStop(0.24, 'rgba(0,0,0,0.92)');
+      fadeVertical.addColorStop(0.5, 'rgba(0,0,0,1)');
+      fadeVertical.addColorStop(0.76, 'rgba(0,0,0,0.92)');
+      fadeVertical.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = fadeVertical;
+      ctx.fillRect(0, 0, 180, 44);
+      ctx.globalCompositeOperation = 'source-over';
     });
     this.bakeCanvasTexture('smoke-puff', 32, 32, (ctx) => {
       const g = ctx.createRadialGradient(16, 16, 2, 16, 16, 15);
@@ -498,6 +519,15 @@ export class GameScene extends Phaser.Scene {
     // Anchored strictly to the static riverbed baseline; never coupled to boat draft or wave heave.
     return fixedBridgeUndersideY(this.riverSurfaceY, this.gateClearance, BRIDGE_BASE_DECK_OFFSET, BLOCK_ROW_STEP, this.worldScale);
   }
+  private bridgeClearanceVisualHeight(): number {
+    const deckTopY = (this.bargeVisual?.y ?? this.riverSurfaceY - 24) + (-LAYOUT.bargeHeight / 2 + 43) * this.worldScale;
+    return Math.max(0, deckTopY - this.bridgeUndersideY());
+  }
+  private maxColumnVisualHeight(): number {
+    let tallest = 0;
+    for (let col = 0; col < GRID_COLUMNS; col += 1) tallest = Math.max(tallest, this.columnVisualHeight(col));
+    return tallest * this.worldScale;
+  }
   private drawGroundedGate(): void {
     const g = this.gateVisual; g.clear().setPosition(this.gateX, 0);
     const half = Math.min(510, this.viewportWidth * .48);
@@ -526,11 +556,14 @@ export class GameScene extends Phaser.Scene {
     g.lineStyle(2, 0x3B4A5E, 1).strokeRect(-half, beamY - 54, half * 2, 31);
     g.lineStyle(1.5, 0x2C3748, .95);
     for (let x = -half; x < half; x += 46) {
-      g.lineBetween(x, beamY - 52, x + 46, beamY - 25);
-      g.lineBetween(x + 46, beamY - 52, x, beamY - 25);
+      const nextX = Math.min(half, x + 46);
+      g.lineBetween(x, beamY - 52, nextX, beamY - 25);
+      g.lineBetween(nextX, beamY - 52, x, beamY - 25);
     }
+    g.fillStyle(0x243043, 1).fillRect(-half, beamY - 56, 6, 35).fillRect(half - 6, beamY - 56, 6, 35);
+    g.lineStyle(1.5, 0x475569, 1).strokeRect(-half, beamY - 56, 6, 35).strokeRect(half - 6, beamY - 56, 6, 35);
     g.fillStyle(0x94A3B8, .8);
-    for (let x = -half + 16; x < half; x += 36) g.fillCircle(x, beamY - 48, 1.5);
+    for (let x = -half + 16; x <= half - 16; x += 36) g.fillCircle(x, beamY - 48, 1.5);
     g.fillStyle(0xD97706, .9).fillRect(-half, beamY - 25, half * 2, 7);
     g.fillStyle(0x111722, .85);
     for (let x = -half + 6; x < half; x += 32) g.fillRect(x, beamY - 25, 16, 7);
@@ -1298,7 +1331,7 @@ export class GameScene extends Phaser.Scene {
     this.singleHint?.setPosition(width / 2, 206).setVisible(this.totalWelds === 0).setAlpha(.7);
     this.crane?.setY(LAYOUT.craneY);
     this.portAheadBadge?.setPosition(width - 18, riverY - 44);
-    if (this.gateVisual?.visible && this.gateX >= -this.gateHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawGroundedGate();
+    if (this.gateVisual?.visible && this.gateX + this.gateHalfWidth() >= 0) this.drawGroundedGate();
     if (this.deliveryPort?.visible && this.harborX >= -this.harborHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) this.drawSmelterHarbor();
     this.cameras.main.setViewport(0, 0, width, height);
   }
@@ -1460,8 +1493,8 @@ export class GameScene extends Phaser.Scene {
     this.smashClock = 0;
     this.weldPrompt?.destroy(); this.weldPrompt = undefined;
     this.cameras.main.shake(SHAKE_MS, 7 / this.viewportWidth);
-    const targetRow = Math.max(0, ...this.blocks.filter((b) => b.col === this.targetColumn()).map((b) => b.row + 1));
-    const impactY = (this.barge.y ?? this.riverSurfaceY - 24) + LAYOUT.deckOffset - (targetRow + 1) * BLOCK_ROW_STEP - 12;
+    const targetStackHeight = this.columnVisualHeight(this.targetColumn());
+    const impactY = (this.barge.y ?? this.riverSurfaceY - 24) + LAYOUT.deckOffset - targetStackHeight - 12;
     const shockwave = this.add.graphics().setDepth(12).setBlendMode(Phaser.BlendModes.ADD);
     shockwave.lineStyle(5, 0xffe066, .95).strokeCircle(this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, impactY, 12);
     this.tweens.add({ targets: shockwave, alpha: 0, scaleX: 9, scaleY: 3, duration: 320, onComplete: () => shockwave.destroy() });
@@ -1611,9 +1644,10 @@ export class GameScene extends Phaser.Scene {
   }
   private releaseDeckBlocks(): void {
     const released = this.blocks;
+    const positions = new Map(released.map((block) => [block, this.worldBlockPosition(block)]));
     this.blocks = [];
     for (const block of released) {
-      const position = this.worldBlockPosition(block);
+      const position = positions.get(block) ?? this.worldPosition(cellCenterX(block.col), 0);
       const side = Math.sign(this.barge.angle) || 1;
       this.launchDebris(block, position, side * Phaser.Math.Between(100, 240), Phaser.Math.Between(-120, 20), side * Phaser.Math.FloatBetween(1.5, 5.5));
     }
@@ -1935,7 +1969,7 @@ export class GameScene extends Phaser.Scene {
       this.gateVisual.setVisible(true); this.gateClearanceLabel.setVisible(true);
     }
 
-    if (this.gateVisual.visible && this.gateX >= -gateMargin) {
+    if (this.gateVisual.visible) {
       this.gateX -= this.cruiseSpeed * delta * ENVIRONMENT_SCROLL_FACTOR;
       if (!this.bridgeWhooshPlayed && this.gateX <= this.bargeX) { this.bridgeWhooshPlayed = true; audio.whoosh(); }
       this.drawGroundedGate();
@@ -1943,7 +1977,9 @@ export class GameScene extends Phaser.Scene {
       this.scene.get('UiScene')?.events.emit('gate', this.gateClearance, remaining);
       if (this.gateX <= this.bargeX && this.gateX > this.bargeX - 40) {
         const height = Math.max(0, ...this.blocks.filter((block) => !isForgedIngot(block)).map((block) => block.row + 1));
-        if (height > this.gateClearance && this.elapsed > this.invulnerableUntil) {
+        const visualHeight = this.maxColumnVisualHeight();
+        const clearanceHeight = this.bridgeClearanceVisualHeight();
+        if (visualHeight > clearanceHeight && this.elapsed > this.invulnerableUntil) {
           const sheared = this.blocks.filter((block) => !isForgedIngot(block) && block.row >= this.gateClearance);
           const struckColumns = new Set(sheared.map((block) => block.col));
           const cut = sheared.length;
@@ -1968,7 +2004,7 @@ export class GameScene extends Phaser.Scene {
           this.showRewardPopup('RAZOR CLEAR +300', 0x38BDF8);
         } else { this.gateClearedThisLeg = true; }
       }
-      if (this.gateX < -gateMargin) {
+      if (this.gateX + this.gateHalfWidth() < 0) {
         this.gateX = -1000; this.gateVisual.setVisible(false); this.gateClearanceLabel.setVisible(false);
       }
     }
@@ -2076,14 +2112,14 @@ export class GameScene extends Phaser.Scene {
       }
     }
     const popupX = Phaser.Math.Clamp(this.bargeX, 220, Math.max(220, this.viewportWidth - 220));
-    const container = this.add.container(popupX, targetY).setDepth(55);
+    const container = this.add.container(popupX, targetY).setDepth(60);
     const text = this.add.text(4, 0, label, {
       fontFamily: NUM_FONT, fontSize: '15px', color: '#F8FAFC', fontStyle: 'bold',
     }).setOrigin(.5);
     const pillW = Math.max(176, text.width + 32);
     const pillH = 34;
     const bg = this.add.graphics();
-    bg.fillStyle(0x0B1220, 0.82).fillRoundedRect(-pillW / 2, -pillH / 2, pillW, pillH, 6);
+    bg.fillStyle(0x0B1220, 0.94).fillRoundedRect(-pillW / 2, -pillH / 2, pillW, pillH, 6);
     bg.lineStyle(1, 0x334155, 0.7).strokeRoundedRect(-pillW / 2, -pillH / 2, pillW, pillH, 6);
     bg.fillStyle(accentColor, 1).fillRoundedRect(-pillW / 2, -pillH / 2, 3, pillH, { tl: 6, bl: 6, tr: 0, br: 0 });
     container.add([bg, text]);
@@ -2439,9 +2475,9 @@ export class GameScene extends Phaser.Scene {
     this.loadBeacon.setPosition(beaconPosition.x, beaconPosition.y).setVisible(warning)
       .setAlpha(warning ? .5 + .5 * Math.sin(this.visualTime * 16) : 0);
     const targetCol = this.targetColumn();
-    const ghostRow = Math.max(0, ...this.blocks.filter((block) => block.col === targetCol).map((block) => block.row + 1));
     const deckSurfaceY = -LAYOUT.bargeHeight / 2 + 43;
-    const ghostPosition = this.worldPosition(cellCenterX(targetCol), deckSurfaceY - BLOCK_HEIGHT / 2 - ghostRow * BLOCK_ROW_STEP);
+    const ghostStackHeight = this.columnVisualHeight(targetCol);
+    const ghostPosition = this.worldPosition(cellCenterX(targetCol), deckSurfaceY - ghostStackHeight - BLOCK_HEIGHT / 2);
     this.craneX += (ghostPosition.x - this.craneX) * .42;
     this.crane.setPosition(this.craneX, LAYOUT.craneY);
     this.hammer.setX(this.craneX);
@@ -2452,7 +2488,7 @@ export class GameScene extends Phaser.Scene {
       const fall = this.blockFallOffsets.get(block);
       const sprite = this.blockSprites[index];
       sprite.setTexture(isForgedIngot(block) ? this.ingotTexture(block) : this.blockTexture(block.color))
-        .setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale * (isForgedIngot(block) ? .72 : 1))
+        .setDisplaySize(BLOCK_WIDTH * this.worldScale, this.blockVisualHeight(block) * this.worldScale)
         .setPosition(position.x, position.y + (fall?.offset ?? 0) * BLOCK_ROW_STEP * this.worldScale).setRotation(visualAngle).setVisible(true);
     });
 
@@ -2510,16 +2546,13 @@ export class GameScene extends Phaser.Scene {
       const pulse = Math.min(1.3, .72 + .28 * Math.sin(this.visualTime * 8) + this.weldSeamFlash * .55);
       for (const cluster of findWeldClusters(this.blocks)) for (const block of cluster) for (const next of cluster) {
         if (!((block.col + 1 === next.col && block.row === next.row) || (block.row + 1 === next.row && block.col === next.col))) continue;
-        const horizontal = block.row === next.row, midCol = (block.col + next.col) / 2, midRow = (block.row + next.row) / 2;
-        const center = horizontal
-          ? this.worldPosition(cellCenterX(midCol), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * block.row)
-          : this.worldPosition(cellCenterX(block.col), LAYOUT.deckOffset - BLOCK_HEIGHT / 2 - BLOCK_ROW_STEP * midRow);
-        const seam = this.weldSeams[seamCount++];
-        seam.setPosition(center.x, center.y).setRotation(visualAngle + (horizontal ? Math.PI / 2 : 0))
-          .setDisplaySize((horizontal ? BLOCK_HEIGHT : BLOCK_WIDTH) * this.worldScale * .78, 8 * this.worldScale)
-          .setAlpha(pulse).setVisible(true);
+        const horizontal = block.row === next.row;
         const p1 = this.worldBlockPosition(block), p2 = this.worldBlockPosition(next);
         const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+        const seam = this.weldSeams[seamCount++];
+        seam.setPosition(mx, my).setRotation(visualAngle + (horizontal ? Math.PI / 2 : 0))
+          .setDisplaySize((horizontal ? BLOCK_HEIGHT : BLOCK_WIDTH) * this.worldScale * .78, 8 * this.worldScale)
+          .setAlpha(pulse).setVisible(true);
         const jitter = Math.sin(this.visualTime * 47 + seamCount * 3) * 8;
         this.plasmaGraphics.lineStyle(4, 0xffffff, .95).lineBetween(p1.x, p1.y, mx + jitter, my - jitter);
         this.plasmaGraphics.lineStyle(2, 0xffe066, .95).lineBetween(mx + jitter, my - jitter, p2.x, p2.y);
@@ -2533,9 +2566,21 @@ export class GameScene extends Phaser.Scene {
     const pivotY = this.bargeVisual?.y ?? BARGE_CENTER_Y;
     return { x: this.bargeX + (localX * cos - localY * sin) * this.worldScale, y: pivotY + (localX * sin + localY * cos) * this.worldScale };
   }
-  private worldBlockPosition(cell: Pick<Block, 'col' | 'row'>): { x: number; y: number } {
+  private blockVisualHeight(block: Pick<Block, 'welded'>): number {
+    return BLOCK_HEIGHT * (block.welded === true ? INGOT_VISUAL_HEIGHT_SCALE : 1);
+  }
+  private columnVisualHeight(col: number, belowRow = Number.POSITIVE_INFINITY): number {
+    let height = 0;
+    for (const block of this.blocks) {
+      if (block.col === col && block.row < belowRow) height += this.blockVisualHeight(block);
+    }
+    return height;
+  }
+  private worldBlockPosition(cell: Pick<Block, 'col' | 'row'> & Partial<Pick<Block, 'welded'>>): { x: number; y: number } {
     const deckSurfaceY = -LAYOUT.bargeHeight / 2 + 43;
-    return this.worldPosition(cellCenterX(cell.col), deckSurfaceY - BLOCK_HEIGHT / 2 - cell.row * BLOCK_ROW_STEP);
+    const height = this.blockVisualHeight(cell);
+    const below = this.columnVisualHeight(cell.col, cell.row);
+    return this.worldPosition(cellCenterX(cell.col), deckSurfaceY - below - height / 2);
   }
   private targetColumn(): number { return Phaser.Math.Clamp(Math.round((this.aimTargetX - this.bargeX) / (CELL_SIZE * this.worldScale) + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1); }
 }
