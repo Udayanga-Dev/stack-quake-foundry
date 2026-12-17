@@ -9,13 +9,26 @@ export interface MotionState {
   combo: number;
 }
 
-type VoiceBus = 'sfx' | 'drums' | 'bass' | 'drive';
+type VoiceBus = 'sfx' | 'drums' | 'bass' | 'drive' | 'pad' | 'tension';
+
+const MIX_LEVELS = {
+  music: 0.74,
+  ambience: 0.54,
+  whoosh: 0.024,
+  steam: 0.033,
+  impacts: 0.13,
+  chimes: 0.05,
+  delayWet: 0.22,
+  reverbWet: 0.16,
+} as const;
+
 interface VoiceOptions {
   attack?: number;
   sustain?: boolean;
   release?: number;
   bus?: VoiceBus;
   wet?: number;
+  delay?: number;
   pan?: number;
   panTo?: number;
   detune?: number;
@@ -43,6 +56,7 @@ interface MetalOptions {
   ratio?: number;
   index?: number;
   wet?: number;
+  delay?: number;
   pan?: number;
   panTo?: number;
   bus?: VoiceBus;
@@ -51,6 +65,27 @@ interface MetalOptions {
   release?: number;
   detune?: number;
 }
+interface MusicDelayNetwork {
+  input: GainNode;
+  delayA: DelayNode;
+  delayB: DelayNode;
+  fbA: GainNode;
+  fbB: GainNode;
+  wet: GainNode;
+}
+const SECTOR_MUSIC = [
+  { bpm: 98, roots: [38, 34, 36, 31], triads: [[50, 53, 57], [46, 50, 53], [48, 52, 55], [43, 46, 50]] },
+  { bpm: 108, roots: [38, 39, 36, 34], triads: [[50, 53, 57], [51, 54, 58], [48, 52, 55], [46, 50, 53]] },
+  { bpm: 122, roots: [38, 41, 36, 34], triads: [[50, 53, 57], [53, 57, 60], [48, 52, 55], [46, 50, 53]] },
+] as const;
+const ARP_PATTERNS: ReadonlyArray<ReadonlyArray<number | null>> = [
+  [0, null, null, null, null, null, 2, null, null, null, 1, null, null, null, 3, null],
+  [0, null, 2, 1, null, 3, null, 2, 0, 2, null, 3, 1, null, 2, null],
+  [0, 2, 1, 3, null, 4, 3, 2, 1, 3, 2, 4, null, 2, 1, 0],
+];
+const S1_BASS: ReadonlyArray<number | null> = [0, null, null, null, null, 7, null, null, 0, null, null, 12, null, null, 7, null];
+const S2_BASS: ReadonlyArray<number | null> = [0, null, 0, 3, null, 0, 7, null, 0, null, 12, 10, 7, null, 0, null];
+const S3_BASS: ReadonlyArray<number> = [0, 12, 0, 7, 0, 12, 0, 3, 0, 12, 0, 7, 0, 12, 7, 3];
 interface AmbientBed {
   brownSource: AudioBufferSourceNode;
   pinkSource: AudioBufferSourceNode;
@@ -83,13 +118,16 @@ export class AudioSynth {
   private convolver?: ConvolverNode;
   private reverbReturn?: GainNode;
   private musicLowpass?: BiquadFilterNode;
-  private musicLayers?: { drums: GainNode; bass: GainNode; drive: GainNode; tension: GainNode };
+  private musicLayers?: { drums: GainNode; bass: GainNode; drive: GainNode; pad: GainNode; tension: GainNode };
+  private musicDelay?: MusicDelayNetwork;
   private ambient?: AmbientBed;
   private noiseBuffer?: AudioBuffer;
   private schedulerId?: number;
   private nextNoteTime = 0;
   private stepIndex = 0;
+  private musicSector = 0;
   private lastWarningAt = -10000;
+  private lastWhooshAt = -10000;
   private motion: MotionState = { speedNorm: 0, boostActive: false, dangerLevel: 0, sectorIndex: 0, combo: 1 };
 
   public constructor() {
@@ -157,7 +195,7 @@ export class AudioSynth {
     if (!this.context || !this.masterGainNode) return;
     this.masterGainNode.gain.setTargetAtTime(this.muted || this.adMuted ? 0 : 0.82, this.context.currentTime, 0.04);
   }
-  private musicBaseGain(): number { return this.musicMuted ? 0 : 0.74; }
+  private musicBaseGain(): number { return this.musicMuted ? 0 : MIX_LEVELS.music; }
   private applyMusicGain(timeConstant = 0.04): void {
     if (!this.context || !this.musicGain) return;
     const now = this.context.currentTime;
@@ -204,21 +242,24 @@ export class AudioSynth {
     const m = this.motion;
     if (this.ambient) {
       const cutoff = clamp(
-        AUDIO.ambientBaseHz + m.speedNorm * AUDIO.ambientSpeedHz + (m.boostActive ? AUDIO.ambientBoostHz : 0) + m.dangerLevel * 90,
+        AUDIO.ambientBaseHz + m.speedNorm * AUDIO.ambientSpeedHz * 0.55 + (m.boostActive ? AUDIO.ambientBoostHz * 0.35 : 0) + m.dangerLevel * 40,
         70,
-        AUDIO.ambientMaxHz,
+        Math.min(AUDIO.ambientMaxHz, 380),
       );
       this.ambient.filter.frequency.setTargetAtTime(cutoff, now, 0.28);
-      this.ambient.pinkFilter.frequency.setTargetAtTime(cutoff * 1.65 + 220, now, 0.36);
-      this.ambient.master.gain.setTargetAtTime(0.86 + m.speedNorm * 0.12 + (m.boostActive ? 0.16 : 0) + m.dangerLevel * 0.06, now, 0.35);
-      this.ambient.pinkGain.gain.setTargetAtTime(0.028 + m.speedNorm * 0.02 + (m.boostActive ? 0.028 : 0), now, 0.35);
+      this.ambient.pinkFilter.frequency.setTargetAtTime(Math.min(380, cutoff * 1.3 + 80), now, 0.36);
+      this.ambient.master.gain.setTargetAtTime(0.82 + m.speedNorm * 0.1 + (m.boostActive ? 0.12 : 0) + m.dangerLevel * 0.05, now, 0.35);
+      this.ambient.pinkGain.gain.setTargetAtTime(0.022 + m.speedNorm * 0.014 + (m.boostActive ? 0.018 : 0), now, 0.35);
     }
     if (this.musicLayers) {
-      const drive = m.boostActive || m.combo >= 2 ? 0.96 : m.sectorIndex >= 2 ? 0.52 : 0.12;
+      const driveActive = m.boostActive || m.combo >= 2;
+      const drive = driveActive ? 0.95 : m.sectorIndex >= 2 ? 0.72 : 0.6;
+      const pad = driveActive ? 0.78 : 0.5;
       const tension = m.dangerLevel > 0.7 ? clamp((m.dangerLevel - 0.7) / 0.3, 0, 1) * 0.85 : 0;
       this.musicLayers.drums.gain.setTargetAtTime(0.94 + (m.boostActive ? 0.05 : 0), now, 0.22);
-      this.musicLayers.bass.gain.setTargetAtTime(0.88 + (m.boostActive ? 0.1 : 0), now, 0.24);
+      this.musicLayers.bass.gain.setTargetAtTime(0.9 + (m.boostActive ? 0.1 : 0), now, 0.24);
       this.musicLayers.drive.gain.setTargetAtTime(drive, now, 0.35);
+      this.musicLayers.pad.gain.setTargetAtTime(pad, now, 0.5);
       this.musicLayers.tension.gain.setTargetAtTime(tension, now, 0.8);
     }
     if (!this.musicPaused) this.applyMusicLowpass();
@@ -255,7 +296,7 @@ export class AudioSynth {
     this.sfxGain.connect(shaper);
 
     this.ambienceGain = ctx.createGain();
-    this.ambienceGain.gain.value = 0.9;
+    this.ambienceGain.gain.value = MIX_LEVELS.ambience;
     this.ambienceGain.connect(shaper);
 
     this.musicGain = ctx.createGain();
@@ -271,14 +312,16 @@ export class AudioSynth {
     this.musicLayers = {
       drums: this.createMusicLayer(0.94),
       bass: this.createMusicLayer(0.88),
-      drive: this.createMusicLayer(0.12),
+      drive: this.createMusicLayer(0.62),
+      pad: this.createMusicLayer(0.5),
       tension: this.createMusicLayer(0),
     };
+    this.musicDelay = this.createMusicDelay();
 
     this.convolver = ctx.createConvolver();
     this.convolver.buffer = this.createImpulseResponse(ctx);
     this.reverbReturn = ctx.createGain();
-    this.reverbReturn.gain.value = AUDIO.reverbWet;
+    this.reverbReturn.gain.value = MIX_LEVELS.reverbWet;
     this.convolver.connect(this.reverbReturn);
     this.reverbReturn.connect(this.sfxGain);
 
@@ -294,6 +337,26 @@ export class AudioSynth {
     node.gain.value = gain;
     node.connect(this.musicLowpass!);
     return node;
+  }
+  private createMusicDelay(): MusicDelayNetwork {
+    const ctx = this.context!;
+    const input = ctx.createGain(); input.gain.value = 1;
+    const delayA = ctx.createDelay(1.2); delayA.delayTime.value = 0.44;
+    const delayB = ctx.createDelay(1.2); delayB.delayTime.value = 0.44;
+    const fbA = ctx.createGain(); fbA.gain.value = 0.26;
+    const fbB = ctx.createGain(); fbB.gain.value = 0.26;
+    const toneA = ctx.createBiquadFilter(); toneA.type = 'lowpass'; toneA.frequency.value = 2200; toneA.Q.value = 0.4;
+    const toneB = ctx.createBiquadFilter(); toneB.type = 'lowpass'; toneB.frequency.value = 2200; toneB.Q.value = 0.4;
+    const wet = ctx.createGain(); wet.gain.value = MIX_LEVELS.delayWet;
+    const panL = ctx.createStereoPanner(); panL.pan.value = -0.55;
+    const panR = ctx.createStereoPanner(); panR.pan.value = 0.55;
+    input.connect(delayA);
+    delayA.connect(panL).connect(wet);
+    delayA.connect(fbA).connect(toneA).connect(delayB);
+    delayB.connect(panR).connect(wet);
+    delayB.connect(fbB).connect(toneB).connect(delayA);
+    wet.connect(this.musicLowpass!);
+    return { input, delayA, delayB, fbA, fbB, wet };
   }
   private createImpulseResponse(ctx: AudioContext): AudioBuffer {
     const seconds = AUDIO.reverbSeconds;
@@ -350,8 +413,8 @@ export class AudioSynth {
     if (!ctx || this.ambient || !this.ambienceGain) return;
     const brown = ctx.createBufferSource(); brown.buffer = this.createLoopNoiseBuffer(ctx, 4, 'brown'); brown.loop = true;
     const pink = ctx.createBufferSource(); pink.buffer = this.createLoopNoiseBuffer(ctx, 4, 'pink'); pink.loop = true;
-    const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = AUDIO.ambientBaseHz; filter.Q.value = 0.7;
-    const pinkFilter = ctx.createBiquadFilter(); pinkFilter.type = 'lowpass'; pinkFilter.frequency.value = 460; pinkFilter.Q.value = 0.5;
+    const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = Math.min(AUDIO.ambientBaseHz, 380); filter.Q.value = 0.7;
+    const pinkFilter = ctx.createBiquadFilter(); pinkFilter.type = 'lowpass'; pinkFilter.frequency.value = 340; pinkFilter.Q.value = 0.5;
     const rumbleGain = ctx.createGain(); rumbleGain.gain.value = AUDIO.ambientRumbleGain * 1.4;
     const pinkGain = ctx.createGain(); pinkGain.gain.value = 0.028;
     const hum = ctx.createOscillator(); hum.type = 'sine'; hum.frequency.value = AUDIO.ambientHumHz;
@@ -377,7 +440,7 @@ export class AudioSynth {
     const notes = [73.42, 77.78, 36.71];
     const gains = [0.05, 0.032, 0.045];
     notes.forEach((hz, index) => {
-      const osc = ctx.createOscillator(); osc.type = index === 2 ? 'triangle' : 'sawtooth';
+      const osc = ctx.createOscillator(); osc.type = 'triangle';
       osc.frequency.value = hz; osc.detune.value = index === 0 ? -4 : index === 1 ? 5 : 0;
       const g = ctx.createGain(); g.gain.value = gains[index];
       osc.connect(g).connect(mix); osc.start();
@@ -385,7 +448,7 @@ export class AudioSynth {
     const lfo = ctx.createOscillator(); lfo.frequency.value = 0.16;
     const lfoGain = ctx.createGain(); lfoGain.gain.value = 52;
     lfo.connect(lfoGain); lfoGain.connect(filter.frequency); lfo.start();
-    mix.connect(filter).connect(this.musicLayers.tension);
+    mix.connect(filter).connect(this.musicLayers.pad);
   }
 
   private ready(): boolean {
@@ -404,7 +467,7 @@ export class AudioSynth {
     }
     param.exponentialRampToValueAtTime(MIN_GAIN, end);
   }
-  private connectVoice(output: AudioNode, when: number, duration: number, options: { bus?: VoiceBus; wet?: number; pan?: number; panTo?: number } = {}): void {
+  private connectVoice(output: AudioNode, when: number, duration: number, options: { bus?: VoiceBus; wet?: number; delay?: number; pan?: number; panTo?: number } = {}): void {
     const ctx = this.context;
     if (!ctx) return;
     const panner = ctx.createStereoPanner();
@@ -422,6 +485,10 @@ export class AudioSynth {
     } else {
       const layer = this.musicLayers?.[bus];
       if (layer) panner.connect(layer);
+      if ((options.delay ?? 0) > 0.001 && this.musicDelay) {
+        const send = ctx.createGain(); send.gain.value = options.delay ?? 0;
+        panner.connect(send); send.connect(this.musicDelay.input);
+      }
     }
   }
   private tone(when: number, type: OscillatorType, startHz: number, endHz: number, duration: number, peak: number, options: VoiceOptions = {}): void {
@@ -468,7 +535,12 @@ export class AudioSynth {
     source.connect(filter).connect(gain);
     source.start(when, Math.random() * 1.25);
     source.stop(when + duration + 0.04);
-    this.connectVoice(gain, when, duration, options);
+    this.connectVoice(gain, when, duration, {
+      bus: options.bus,
+      wet: Math.min(options.wet ?? 0, 0.06),
+      pan: options.pan,
+      panTo: options.panTo,
+    });
   }
   private fmRing(when: number, baseHz: number, duration: number, peak: number, options: MetalOptions = {}): void {
     const ctx = this.context;
@@ -522,8 +594,8 @@ export class AudioSynth {
   public playDrop(): void {
     if (!this.ready()) return;
     const when = this.context!.currentTime + 0.001;
-    this.noiseBurst(when, 0.2, 0.052, { filterType: 'bandpass', startHz: 3500, endHz: 1050, q: 0.9, attack: 0.012, pan: 0.05, wet: 0.05 });
-    this.noiseBurst(when, 0.12, 0.02, { filterType: 'highpass', startHz: 5200, endHz: 2600, q: 0.6, attack: 0.006, pan: 0.08 });
+    this.noiseBurst(when, 0.13, MIX_LEVELS.steam, { filterType: 'bandpass', startHz: 1900, endHz: 900, q: 0.9, attack: 0.01, pan: 0.05, wet: 0.04 });
+    this.noiseBurst(when, 0.08, MIX_LEVELS.steam * 0.34, { filterType: 'lowpass', startHz: 2800, endHz: 1500, q: 0.6, attack: 0.005, pan: 0.08 });
     this.tone(when, 'sawtooth', 780, 235, 0.16, 0.026, { filterType: 'lowpass', filterStart: 1600, filterEnd: 640, filterQ: 1.4, attack: 0.006, pan: 0.05 });
     this.tone(when, 'triangle', 752, 250, 0.15, 0.024, { detune: 11, attack: 0.008, pan: 0.05 });
     this.tone(when, 'sine', 96, 68, 0.06, 0.04, { attack: 0.002 });
@@ -547,8 +619,8 @@ export class AudioSynth {
     if (tier === 'noWeld') {
       this.tone(when, 'sine', 106, 39, 0.16, 0.1, { attack: 0.003 });
       this.tone(when, 'triangle', 79, 38, 0.2, 0.055, { attack: 0.004, filterType: 'lowpass', filterStart: 250, filterEnd: 120 });
-      this.noiseBurst(when, 0.13, 0.04, { filterType: 'lowpass', startHz: 240, endHz: 110, q: 0.8, attack: 0.003 });
-      this.noiseBurst(when + 0.012, 0.18, 0.018, { filterType: 'highpass', startHz: 1400, endHz: 2500, q: 0.6, attack: 0.02, pan: 0.05 });
+      this.noiseBurst(when, 0.1, MIX_LEVELS.steam, { filterType: 'lowpass', startHz: 220, endHz: 110, q: 0.8, attack: 0.003 });
+      this.noiseBurst(when + 0.012, 0.1, MIX_LEVELS.steam * 0.32, { filterType: 'lowpass', startHz: 2000, endHz: 1200, q: 0.6, attack: 0.012, pan: 0.05 });
       this.duckMusic(1.6, 0.16);
       return;
     }
@@ -558,14 +630,14 @@ export class AudioSynth {
     this.tone(when, 'sine', mega ? 126 : 110, mega ? 27 : 32, mega ? 0.55 : 0.36, 0.15 * strength, { attack: 0.002 });
     this.tone(when, 'triangle', 78, 29, 0.4, 0.055 * strength, { attack: 0.004, filterType: 'lowpass', filterStart: 260, filterEnd: 90 });
     const anvilBase = mega ? 440 : heavy ? 349.23 : 293.66;
-    this.anvilRing(when, anvilBase, mega ? 1.9 : heavy ? 1.35 : 0.95, 0.07 * strength, { wet: mega ? 0.95 : 0.55 });
-    this.noiseBurst(when + 0.007, mega ? 0.48 : heavy ? 0.36 : 0.26, 0.055 * strength, { filterType: 'bandpass', startHz: 3300, endHz: 880, q: 0.85, attack: 0.006, pan: 0.06 });
-    this.noiseBurst(when + 0.014, 0.16, 0.022, { filterType: 'highpass', startHz: 4300, endHz: 2500, q: 0.7, attack: 0.004, pan: -0.12 });
+    this.anvilRing(when, anvilBase, mega ? 1.9 : heavy ? 1.35 : 0.95, MIX_LEVELS.impacts * (mega ? 1.1 : heavy ? 1.0 : 0.92), { wet: mega ? 0.7 : 0.45 });
+    this.noiseBurst(when + 0.007, mega ? 0.34 : heavy ? 0.26 : 0.18, MIX_LEVELS.steam * strength, { filterType: 'bandpass', startHz: 2100, endHz: 780, q: 0.85, attack: 0.005, pan: 0.06 });
+    this.noiseBurst(when + 0.014, 0.1, MIX_LEVELS.steam * 0.36, { filterType: 'lowpass', startHz: 2800, endHz: 1500, q: 0.7, attack: 0.004, pan: -0.12 });
     const offsets = [0, 3, 5, 7, 10, 12, 15, 17, 19, 22, 24];
     const degree = Math.min(offsets.length - 1, Math.max(0, Math.round(combo) - 1));
     const chimeHz = 293.66 * 2 ** (offsets[degree] / 12);
-    this.crystallineChime(when + 0.035, chimeHz, mega ? 1.45 : heavy ? 0.8 : 0.6, 0.05, { wet: mega ? 0.9 : 0.5 });
-    if (heavy) this.crystallineChime(when + 0.075, chimeHz * 1.4983, mega ? 1.35 : 0.7, 0.036, { wet: mega ? 0.85 : 0.5, pan: 0.2 });
+    this.crystallineChime(when + 0.035, chimeHz, mega ? 1.45 : heavy ? 0.8 : 0.6, MIX_LEVELS.chimes, { wet: mega ? 0.8 : 0.5 });
+    if (heavy) this.crystallineChime(when + 0.075, chimeHz * 1.4983, mega ? 1.35 : 0.7, MIX_LEVELS.chimes * 0.72, { wet: mega ? 0.75 : 0.5, pan: 0.2 });
     if (mega) {
       this.crystallineChime(when + 0.11, chimeHz * 2, 1.55, 0.032, { wet: 0.9, pan: -0.42 });
       this.crystallineChime(when + 0.14, chimeHz * 1.2599, 1.3, 0.028, { wet: 0.85, pan: 0.46 });
@@ -601,33 +673,36 @@ export class AudioSynth {
   public playOrbPickup(): void {
     if (!this.ready()) return;
     const when = this.context!.currentTime + 0.005;
-    this.tone(when, 'sawtooth', 112, 475, 0.36, 0.032, { filterType: 'bandpass', filterStart: 290, filterEnd: 1900, filterQ: 1.15, attack: 0.025, pan: -0.12, wet: 0.2 });
-    this.tone(when, 'sawtooth', 114, 486, 0.36, 0.024, { filterType: 'bandpass', filterStart: 360, filterEnd: 2300, filterQ: 1.05, attack: 0.03, pan: 0.12, wet: 0.2 });
-    this.noiseBurst(when, 0.42, 0.045, { filterType: 'bandpass', startHz: 430, endHz: 1550, q: 0.8, attack: 0.05, wet: 0.15 });
-    this.tone(when + 0.13, 'sine', 220, 330, 0.46, 0.06, { attack: 0.045, sustain: true, release: 0.22, wet: 0.35 });
-    this.tone(when + 0.13, 'triangle', 330, 495, 0.42, 0.032, { attack: 0.05, sustain: true, release: 0.2, wet: 0.3, pan: 0.1 });
+    this.tone(when, 'triangle', 112, 475, 0.36, 0.036, { filterType: 'lowpass', filterStart: 340, filterEnd: 2000, filterQ: 1.1, attack: 0.025, pan: -0.12, wet: 0.12 });
+    this.tone(when, 'triangle', 114, 486, 0.36, 0.028, { filterType: 'lowpass', filterStart: 420, filterEnd: 2300, filterQ: 1.0, attack: 0.03, pan: 0.12, wet: 0.12 });
+    this.noiseBurst(when, 0.3, 0.022, { filterType: 'bandpass', startHz: 430, endHz: 1550, q: 1.1, attack: 0.05, wet: 0.04 });
+    this.tone(when + 0.13, 'sine', 220, 330, 0.46, 0.07, { attack: 0.045, sustain: true, release: 0.22, wet: 0.28 });
+    this.tone(when + 0.13, 'triangle', 330, 495, 0.42, 0.038, { attack: 0.05, sustain: true, release: 0.2, wet: 0.24, pan: 0.1 });
   }
   public overdrive(): void { this.playOrbPickup(); }
 
   public playBridgeWhoosh(): void {
     if (!this.ready()) return;
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (nowMs - this.lastWhooshAt < 900) return;
+    this.lastWhooshAt = nowMs;
     const when = this.context!.currentTime + 0.01;
-    const duration = 1.05;
-    this.noiseBurst(when, duration, 0.06, { filterType: 'bandpass', startHz: 540, endHz: 165, q: 1.3, attack: 0.2, sustain: true, release: 0.56, pan: 0.65, panTo: -0.65, wet: 0.55 });
-    this.tone(when, 'triangle', 186, 76, duration, 0.04, { filterType: 'lowpass', filterStart: 760, filterEnd: 250, filterQ: 2.3, attack: 0.16, sustain: true, release: 0.56, pan: 0.55, panTo: -0.55, wet: 0.45 });
-    this.tone(when, 'sawtooth', 148, 66, duration, 0.02, { filterType: 'bandpass', filterStart: 430, filterEnd: 150, filterQ: 2.6, attack: 0.2, sustain: true, release: 0.5, pan: 0.45, panTo: -0.45, wet: 0.45 });
+    const duration = 0.95;
+    this.noiseBurst(when, duration, MIX_LEVELS.whoosh, { filterType: 'bandpass', startHz: 900, endHz: 240, q: 1.7, attack: 0.2, sustain: true, release: 0.5, pan: 0.6, panTo: -0.6, wet: 0.05 });
+    this.tone(when, 'triangle', 174, 72, duration, MIX_LEVELS.whoosh * 0.7, { filterType: 'lowpass', filterStart: 700, filterEnd: 230, filterQ: 1.9, attack: 0.16, sustain: true, release: 0.5, pan: 0.5, panTo: -0.5, wet: 0.05 });
+    this.tone(when, 'sine', 132, 60, duration, MIX_LEVELS.whoosh * 0.5, { filterType: 'lowpass', filterStart: 420, filterEnd: 150, filterQ: 1.4, attack: 0.2, sustain: true, release: 0.46, pan: 0.42, panTo: -0.42, wet: 0.04 });
   }
   public whoosh(): void { this.playBridgeWhoosh(); }
 
   public playBridgeHit(): void {
     if (!this.ready()) return;
     const when = this.context!.currentTime + 0.001;
-    this.noiseBurst(when, 0.28, 0.065, { filterType: 'bandpass', startHz: 2200, endHz: 680, q: 1.15, attack: 0.004, pan: 0.12, wet: 0.12 });
-    this.noiseBurst(when + 0.025, 0.14, 0.03, { filterType: 'highpass', startHz: 3100, endHz: 1700, q: 0.8, attack: 0.003, pan: 0.16 });
-    this.noiseBurst(when + 0.06, 0.12, 0.02, { filterType: 'bandpass', startHz: 1600, endHz: 900, q: 1.4, attack: 0.002, pan: -0.08 });
+    this.noiseBurst(when, 0.24, 0.042, { filterType: 'bandpass', startHz: 1800, endHz: 680, q: 1.15, attack: 0.004, pan: 0.12, wet: 0.05 });
+    this.noiseBurst(when + 0.025, 0.1, 0.016, { filterType: 'lowpass', startHz: 2600, endHz: 1400, q: 0.8, attack: 0.003, pan: 0.16 });
+    this.noiseBurst(when + 0.06, 0.1, 0.014, { filterType: 'bandpass', startHz: 1400, endHz: 800, q: 1.4, attack: 0.002, pan: -0.08 });
     this.tone(when, 'triangle', 122, 44, 0.24, 0.115, { attack: 0.003 });
     this.tone(when, 'sine', 71, 33, 0.28, 0.075, { attack: 0.005 });
-    this.noiseBurst(when, 0.16, 0.04, { filterType: 'lowpass', startHz: 390, endHz: 140, q: 1.0, attack: 0.003 });
+    this.noiseBurst(when, 0.14, 0.032, { filterType: 'lowpass', startHz: 390, endHz: 140, q: 1.0, attack: 0.003 });
     this.anvilRing(when, 178, 0.42, 0.028, { wet: 0.35 });
   }
   public playRazorClear(): void {
@@ -729,8 +804,8 @@ export class AudioSynth {
   public sizzle(): void {
     if (!this.ready()) return;
     const when = this.context!.currentTime + 0.001;
-    this.noiseBurst(when, 0.22, 0.022, { filterType: 'bandpass', startHz: 620, endHz: 240, q: 0.85, attack: 0.015 });
-    this.tone(when, 'triangle', 190, 62, 0.18, 0.02, { attack: 0.01 });
+    this.noiseBurst(when, 0.16, 0.012, { filterType: 'bandpass', startHz: 520, endHz: 220, q: 0.85, attack: 0.015 });
+    this.tone(when, 'triangle', 190, 62, 0.16, 0.018, { attack: 0.01 });
   }
   public playUiClick(): void {
     if (!this.ready()) return;
@@ -753,6 +828,8 @@ export class AudioSynth {
     if (!this.context || this.schedulerId !== undefined) return;
     this.nextNoteTime = this.context.currentTime + 0.06;
     this.stepIndex = 0;
+    this.musicSector = clamp(Math.round(this.motion.sectorIndex), 0, 2);
+    this.updateMusicDelayTime(this.musicSector);
     this.schedulerId = window.setInterval(() => this.schedulerTick(), 25);
   }
   private stopScheduler(): void {
@@ -760,92 +837,164 @@ export class AudioSynth {
     window.clearInterval(this.schedulerId);
     this.schedulerId = undefined;
   }
+  private updateMusicDelayTime(sector: number): void {
+    if (!this.context || !this.musicDelay) return;
+    const cfg = SECTOR_MUSIC[clamp(sector, 0, 2)];
+    const dottedEighth = 45 / cfg.bpm;
+    const now = this.context.currentTime;
+    this.musicDelay.delayA.delayTime.setTargetAtTime(dottedEighth, now, 0.05);
+    this.musicDelay.delayB.delayTime.setTargetAtTime(dottedEighth, now, 0.05);
+  }
   private schedulerTick(): void {
     const ctx = this.context;
     if (!ctx || ctx.state !== 'running') return;
-    const horizon = ctx.currentTime + 0.12;
+    const horizon = ctx.currentTime + 0.14;
     if (this.nextNoteTime < ctx.currentTime - 0.25) this.nextNoteTime = ctx.currentTime + 0.05;
     let guard = 0;
-    while (this.nextNoteTime < horizon && guard < 8) {
-      this.scheduleStep(this.stepIndex, this.nextNoteTime, this.motion.sectorIndex);
-      const bpm = AUDIO.sectorBpm[clamp(this.motion.sectorIndex, 0, 2)] ?? 96;
-      this.nextNoteTime += 60 / bpm / 4;
-      this.stepIndex = (this.stepIndex + 1) % 64;
+    while (this.nextNoteTime < horizon && guard < 10) {
+      const step = this.stepIndex;
+      if (step % 16 === 0) {
+        const nextSector = clamp(Math.round(this.motion.sectorIndex), 0, 2);
+        if (nextSector !== this.musicSector) {
+          this.musicSector = nextSector;
+          this.updateMusicDelayTime(nextSector);
+        }
+      }
+      const sector = this.musicSector;
+      const cfg = SECTOR_MUSIC[sector];
+      const stepDur = 60 / cfg.bpm / 4;
+      const swing = step % 2 === 1 ? stepDur * 0.06 : 0;
+      this.scheduleStep(step, this.nextNoteTime + swing, sector);
+      this.nextNoteTime += stepDur;
+      this.stepIndex = (step + 1) % 64;
       guard += 1;
     }
   }
   private scheduleStep(step: number, when: number, sectorIndex: number): void {
     const sector = clamp(Math.round(sectorIndex), 0, 2);
+    const cfg = SECTOR_MUSIC[sector];
     const inBar = step % 16;
-    const bar = Math.floor(step / 16);
-    if (sector === 0) {
-      if (inBar === 0 || inBar === 8) this.musicKick(when, inBar === 0 ? 0.075 : 0.06, 112, 42, 0.18);
-      if (inBar % 4 === 0) {
-        const roots = [38, 38, 41, 38, 38, 38, 39, 36];
-        const midi = roots[(bar * 4 + inBar / 4) % roots.length];
-        this.musicBass(when, midi, 0.52, 0.05, 180, false);
-      }
-      if (inBar === 4 || inBar === 12) {
-        this.noiseBurst(when, 0.15, 0.022, { filterType: 'bandpass', startHz: 2800, endHz: 2300, q: 0.8, attack: 0.03, bus: 'drums', pan: inBar === 4 ? -0.12 : 0.12 });
-      }
-      if (inBar === 6 || inBar === 14) this.musicMetalTick(when, 0.02, inBar === 6 ? -0.28 : 0.28);
-    } else if (sector === 1) {
-      if (inBar === 0 || inBar === 3 || inBar === 8 || inBar === 11) this.musicKick(when, inBar === 0 || inBar === 8 ? 0.07 : 0.052, 118, 48, 0.14);
-      const bassPattern: Array<number | null> = [38, null, 38, 39, null, 38, 41, null, 38, null, 45, 43, 39, null, 38, null];
-      const note = bassPattern[(inBar + (bar % 2) * 3) % 16];
-      if (note !== null) this.musicBass(when, note, 0.13, 0.043, 430, true);
-      const hatAccent = inBar % 4 === 0 ? 0.024 : inBar % 2 === 0 ? 0.014 : 0.008;
-      this.noiseBurst(when, inBar % 4 === 0 ? 0.045 : 0.028, hatAccent, { filterType: 'highpass', startHz: inBar % 4 === 0 ? 6200 : 7600, endHz: 9200, q: 0.7, attack: 0.001, bus: 'drums', pan: (inBar % 2 === 0 ? -1 : 1) * 0.16 });
-      if (inBar === 2 || inBar === 6 || inBar === 10 || inBar === 14) this.musicMetalTick(when, 0.016, inBar % 4 === 2 ? -0.24 : 0.24);
-    } else {
-      if (inBar % 4 === 0) this.musicKick(when, 0.072, 128, 46, 0.13);
-      if (inBar === 10) this.musicKick(when, 0.04, 112, 44, 0.1);
-      const bassPattern = [38, 38, 38, 39, 38, 38, 41, 38, 38, 38, 39, 38, 41, 38, 39, 36];
-      if (inBar % 2 === 0) this.musicBass(when, bassPattern[inBar], 0.1, 0.04, 520, true);
-      if (inBar === 4 || inBar === 12) {
-        this.noiseBurst(when, 0.09, 0.038, { filterType: 'bandpass', startHz: 1550, endHz: 820, q: 1.1, attack: 0.002, bus: 'drums', pan: 0.05 });
-        this.fmRing(when, 240, 0.12, 0.022, { ratio: 1.61, index: 1.4, bus: 'drums', wet: 0 });
-      }
-      if (inBar % 4 === 2) this.musicAnvilTick(when, inBar === 6 || inBar === 14 ? 0.034 : 0.027, inBar % 8 === 2 ? -0.32 : 0.32);
-      this.noiseBurst(when, 0.024, inBar % 4 === 0 ? 0.018 : 0.009, { filterType: 'highpass', startHz: 7600, endHz: 9400, q: 0.7, attack: 0.001, bus: 'drums', pan: inBar % 2 === 0 ? 0.12 : -0.12 });
-    }
+    const bar = Math.floor(step / 16) % 4;
+    const root = cfg.roots[bar];
+    const triad = cfg.triads[bar];
     const driveActive = this.motion.boostActive || this.motion.combo >= 2;
-    if (driveActive && (inBar === 1 || inBar === 5 || inBar === 9 || inBar === 13)) {
-      const arp = [62, 65, 69, 72];
-      const midi = arp[((bar * 4 + Math.floor(inBar / 4)) % arp.length)];
-      this.musicHarmonicDrive(when, midi, sector);
+    const dangerActive = this.motion.dangerLevel > 0.7;
+    const bright = driveActive ? 1.35 : 1;
+    const stepDur = 60 / cfg.bpm / 4;
+
+    if (inBar === 0) this.musicPad(when, triad, stepDur * 16 * 0.96, 0.022);
+    if (dangerActive && inBar % 4 === 0) this.musicTensionPulse(when, root, inBar === 0 ? 0.018 : 0.013);
+
+    const pattern = ARP_PATTERNS[sector];
+    const leadIdx = pattern[inBar];
+    if (leadIdx !== null && leadIdx !== undefined) {
+      const tones = [triad[0], triad[1], triad[2], triad[0] + 12, triad[1] + 12];
+      const midi = tones[leadIdx % tones.length];
+      const accent = inBar === 0 ? 1.15 : inBar % 4 === 0 ? 1 : 0.82;
+      const leadGain = (sector === 0 ? 0.026 : sector === 1 ? 0.024 : 0.028) * accent;
+      const leadDur = sector === 2 ? 0.2 : sector === 1 ? 0.18 : 0.3;
+      this.musicLead(when, midi, leadDur, leadGain, sector);
+      if (driveActive && (sector === 0 ? inBar % 8 === 3 : inBar % 4 === 2)) {
+        this.musicLead(when + 0.01, midi + 7, leadDur * 0.8, leadGain * 0.45, sector, true);
+      }
     }
-    if (sector !== 2 && (inBar === 2 || inBar === 10)) this.musicMetalTick(when, 0.012, inBar === 2 ? -0.3 : 0.3);
+
+    if (sector === 0) {
+      if (inBar === 0) this.musicKick(when, 0.07);
+      if (inBar === 8) this.musicKick(when, 0.056);
+      if (inBar === 11) this.musicKick(when, 0.03);
+      if (inBar === 4 || inBar === 12) this.musicRim(when, inBar === 4 ? 0.03 : 0.025, inBar === 4 ? -0.15 : 0.15);
+      if (inBar === 10) this.musicRim(when, 0.018, 0.1);
+      if (inBar % 2 === 0 && inBar % 4 !== 0) this.musicHat(when, 0.005, inBar % 4 === 2 ? 0.18 : -0.18);
+      const off = S1_BASS[inBar];
+      if (off !== null) this.musicBass(when, root + off, 0.24, 0.05, 950 * bright, true);
+    } else if (sector === 1) {
+      if (inBar === 0 || inBar === 3 || inBar === 8 || inBar === 11) this.musicKick(when, inBar === 0 || inBar === 8 ? 0.068 : 0.048);
+      if (inBar === 4 || inBar === 12) this.musicRim(when, 0.032, inBar === 4 ? -0.16 : 0.16);
+      if (inBar === 15) this.musicRim(when, 0.02, 0.1);
+      this.musicHat(when, inBar % 4 === 0 ? 0.007 : inBar % 2 === 0 ? 0.005 : 0.0028, inBar % 2 === 0 ? 0.16 : -0.16);
+      const off = S2_BASS[inBar];
+      if (off !== null) this.musicBass(when, root + off, 0.14, 0.044, 1050 * bright, true);
+    } else {
+      if (inBar % 4 === 0) this.musicKick(when, inBar === 0 ? 0.07 : 0.06);
+      if (inBar % 4 === 2) this.musicAnvilTick(when, 0.02, inBar % 8 === 2 ? -0.3 : 0.3);
+      if (inBar % 4 === 3) this.musicRim(when, 0.026, inBar % 8 === 3 ? -0.14 : 0.14);
+      this.musicHat(when, inBar % 4 === 0 ? 0.006 : 0.0035, inBar % 2 === 0 ? 0.16 : -0.16);
+      this.musicBass(when, root + S3_BASS[inBar], 0.09, 0.036, 950 * bright, true);
+      if (inBar === 0 || inBar === 8) this.musicPad(when, triad, stepDur * 7.5, 0.016, 0.012);
+    }
   }
-  private musicKick(when: number, gain: number, startHz: number, endHz: number, duration: number): void {
-    this.tone(when, 'sine', startHz, endHz, duration, gain, { attack: 0.002, bus: 'drums' });
-    this.tone(when, 'triangle', startHz * 0.75, endHz * 0.8, duration * 0.8, gain * 0.28, { attack: 0.003, bus: 'drums' });
-    this.noiseBurst(when, 0.035, gain * 0.35, { filterType: 'lowpass', startHz: 220, endHz: 110, q: 0.8, attack: 0.001, bus: 'drums' });
+  private musicKick(when: number, gain: number): void {
+    this.tone(when, 'sine', 125, 44, 0.24, gain, { attack: 0.002, bus: 'drums' });
+    this.tone(when, 'triangle', 95, 40, 0.12, gain * 0.28, { attack: 0.003, bus: 'drums' });
+  }
+  private musicRim(when: number, gain: number, pan: number): void {
+    this.fmRing(when, 360, 0.06, gain, { ratio: 1.75, index: 1.2, bus: 'drums', pan });
+    this.noiseBurst(when, 0.032, gain * 0.65, { filterType: 'bandpass', startHz: 2100, endHz: 1700, q: 1.5, attack: 0.001, bus: 'drums', pan });
+  }
+  private musicHat(when: number, gain: number, pan: number): void {
+    this.noiseBurst(when, 0.018, gain, { filterType: 'highpass', startHz: 5400, endHz: 6400, q: 0.7, attack: 0.001, bus: 'drums', pan });
+  }
+  private musicAnvilTick(when: number, gain: number, pan: number): void {
+    this.fmRing(when, 540, 0.18, gain, { ratio: 1.83, index: 1.8, bus: 'drums', pan });
+    this.fmRing(when, 1080, 0.18, gain * 0.5, { ratio: 1.41, index: 1.4, bus: 'drums', pan: pan - 0.08 });
   }
   private musicBass(when: number, midi: number, duration: number, gain: number, cutoff: number, pluck: boolean): void {
     const hz = midiToHz(midi);
+    const startCut = clamp(cutoff, 200, 1400);
+    const endCut = Math.max(180, startCut * 0.19);
     if (pluck) {
-      this.tone(when, 'sawtooth', hz * 2, hz * 2, duration, gain, { filterType: 'lowpass', filterStart: cutoff, filterEnd: cutoff * 0.42, filterQ: 1.25, attack: 0.004, bus: 'bass' });
-      this.tone(when, 'square', hz * 1.003, hz * 1.003, duration * 0.85, gain * 0.24, { filterType: 'lowpass', filterStart: cutoff * 0.8, filterEnd: cutoff * 0.35, filterQ: 1.0, attack: 0.005, bus: 'bass', pan: -0.08 });
+      this.tone(when, 'sawtooth', hz, hz, duration, gain * 0.5, { detune: -7, filterType: 'lowpass', filterStart: startCut, filterEnd: endCut, filterQ: 5.5, attack: 0.006, bus: 'bass', release: duration * 0.5 });
+      this.tone(when, 'sawtooth', hz, hz, duration, gain * 0.34, { detune: 7, filterType: 'lowpass', filterStart: startCut * 0.9, filterEnd: endCut, filterQ: 4.5, attack: 0.008, bus: 'bass', pan: 0.08, release: duration * 0.5 });
+      this.tone(when, 'triangle', hz * 0.5, hz * 0.5, duration, gain * 0.72, { attack: 0.009, bus: 'bass' });
     } else {
-      this.tone(when, 'sawtooth', hz * 2, hz * 2, duration, gain * 0.32, { filterType: 'lowpass', filterStart: cutoff, filterEnd: cutoff * 0.55, filterQ: 1.0, attack: 0.025, sustain: true, release: 0.2, bus: 'bass' });
+      this.tone(when, 'sawtooth', hz, hz, duration, gain * 0.36, { detune: -6, filterType: 'lowpass', filterStart: startCut, filterEnd: endCut, filterQ: 4.5, attack: 0.006, sustain: true, release: duration * 0.3, bus: 'bass' });
+      this.tone(when, 'triangle', hz * 0.5, hz * 0.5, duration, gain * 0.74, { attack: 0.01, sustain: true, release: duration * 0.3, bus: 'bass' });
     }
-    this.tone(when, 'sine', hz, hz, duration, gain * (pluck ? 0.95 : 0.9), { attack: 0.008, bus: 'bass' });
   }
-  private musicMetalTick(when: number, gain: number, pan: number): void {
-    this.fmRing(when, 820, 0.16, gain, { ratio: 2.41, index: 1.6, bus: 'drive', pan });
-    this.noiseBurst(when, 0.06, gain * 0.6, { filterType: 'highpass', startHz: 5200, endHz: 7800, q: 0.8, attack: 0.002, bus: 'drive', pan });
+  private musicPad(when: number, triad: readonly number[], duration: number, gain: number, attack = 0.25): void {
+    const ctx = this.context;
+    if (!ctx) return;
+    triad.forEach((midi, index) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.value = midiToHz(midi);
+      osc.detune.value = index % 2 === 0 ? -6 : 6;
+      const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 190; hp.Q.value = 0.6;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900; lp.Q.value = 0.5;
+      const g = ctx.createGain();
+      this.envelope(g.gain, when, attack, gain * (index === 0 ? 1 : 0.8), duration, true, duration * 0.35);
+      osc.connect(hp); hp.connect(lp); lp.connect(g);
+      osc.start(when); osc.stop(when + duration + 0.1);
+      this.connectVoice(g, when, duration, { bus: 'pad', pan: (index - 1) * 0.2 });
+    });
   }
-  private musicAnvilTick(when: number, gain: number, pan: number): void {
-    this.fmRing(when, 620, 0.22, gain, { ratio: 1.83, index: 2.1, bus: 'drive', pan });
-    this.fmRing(when, 1240, 0.24, gain * 0.55, { ratio: 1.41, index: 1.7, bus: 'drive', pan: pan - 0.08 });
-    this.noiseBurst(when, 0.09, gain * 0.5, { filterType: 'bandpass', startHz: 2400, endHz: 1300, q: 1.2, attack: 0.002, bus: 'drive', pan });
-  }
-  private musicHarmonicDrive(when: number, midi: number, sectorIndex: number): void {
+  private musicLead(when: number, midi: number, duration: number, gain: number, sectorIndex: number, harmony = false): void {
+    const ctx = this.context;
+    if (!ctx) return;
     const hz = midiToHz(midi);
-    const cutoff = sectorIndex === 0 ? 900 : sectorIndex === 1 ? 1350 : 1750;
-    this.tone(when, 'sawtooth', hz, hz, 0.14, 0.024, { filterType: 'lowpass', filterStart: cutoff, filterEnd: cutoff * 0.55, filterQ: 1.5, attack: 0.006, bus: 'drive', pan: (midi % 2 === 0 ? -0.16 : 0.16) });
-    this.tone(when, 'triangle', hz * 2, hz * 2, 0.1, 0.012, { attack: 0.008, bus: 'drive' });
+    const pan = sectorIndex === 0 ? (midi % 2 === 0 ? -0.18 : 0.18) : (midi % 2 === 0 ? 0.2 : -0.2);
+    const delay = harmony ? 0.12 : 0.24;
+    const ratio = sectorIndex === 2 ? 3 : 2;
+    const indexAmount = hz * (sectorIndex === 2 ? 1.7 : 1.25);
+    const carrier = ctx.createOscillator(); carrier.type = 'sine'; carrier.frequency.value = hz;
+    const modulator = ctx.createOscillator(); modulator.type = 'sine'; modulator.frequency.value = hz * ratio;
+    const modGain = ctx.createGain();
+    modGain.gain.setValueAtTime(indexAmount, when);
+    modGain.gain.exponentialRampToValueAtTime(Math.max(0.1, indexAmount * 0.06), when + duration * 0.6);
+    modulator.connect(modGain).connect(carrier.frequency);
+    const g = ctx.createGain();
+    this.envelope(g.gain, when, 0.004, gain, duration, false);
+    carrier.connect(g);
+    carrier.start(when); carrier.stop(when + duration + 0.04);
+    modulator.start(when); modulator.stop(when + duration + 0.04);
+    this.connectVoice(g, when, duration, { bus: 'drive', pan, delay });
+    this.tone(when, 'triangle', hz * 0.5, hz * 0.5, duration * 0.9, gain * 0.35, { attack: 0.008, bus: 'drive', pan: -pan * 0.5, delay: delay * 0.6 });
+  }
+  private musicTensionPulse(when: number, root: number, gain: number): void {
+    const fifth = midiToHz(root + 7);
+    this.tone(when, 'triangle', fifth, fifth, 0.22, gain, { filterType: 'lowpass', filterStart: 320, filterEnd: 240, filterQ: 1.2, attack: 0.03, sustain: true, release: 0.12, bus: 'tension' });
+    this.tone(when, 'sine', fifth * 0.5, fifth * 0.5, 0.24, gain * 0.8, { attack: 0.04, sustain: true, release: 0.14, bus: 'tension' });
   }
 }
 
