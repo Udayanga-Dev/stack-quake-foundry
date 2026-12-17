@@ -100,7 +100,10 @@ export class GameScene extends Phaser.Scene {
   private gateClearanceLabel!: Phaser.GameObjects.Text;
   private bowWakeRibbon!: Phaser.GameObjects.Image;
   private sternWakeRibbon!: Phaser.GameObjects.Image;
-  private thrusterGraphics!: Phaser.GameObjects.Graphics;
+  private thrusterFlameOuter!: Phaser.GameObjects.Image;
+  private thrusterFlameInner!: Phaser.GameObjects.Image;
+  private thrusterEmbers: Array<{ sprite: Phaser.GameObjects.Image; age: number; life: number; vx: number; vy: number }> = [];
+  private thrusterEmberClock = 0;
   private hullDynamicGraphics!: Phaser.GameObjects.Graphics;
   private totalWelds = 0;
   private combo = 1;
@@ -195,6 +198,7 @@ export class GameScene extends Phaser.Scene {
     this.elapsed = 0; this.visualTime = 0; this.magmaBurstClock = 0; this.smashClock = 0;
     this.boatSurge = { offset: 0, velocity: 0 };
     this.speedBoost = { timer: 0, duration: SURGE_SECONDS, envelope: 0 };
+    this.thrusterEmberClock = 0;
     this.planingPitch = 0;
     this.currentBoostMultiplier = 1;
     this.lavaSparkClock = 0; this.bowDropletClock = 0;
@@ -349,12 +353,61 @@ export class GameScene extends Phaser.Scene {
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, 32, 32);
     });
+    this.bakeCanvasTexture('thruster-flame', 160, 64, (ctx) => {
+      const canvasW = ctx.canvas.width, canvasH = ctx.canvas.height;
+      const image = ctx.createImageData(canvasW, canvasH);
+      for (let py = 0; py < canvasH; py += 1) {
+        const v = ((py + 0.5) / canvasH) * 2 - 1;
+        for (let px = 0; px < canvasW; px += 1) {
+          const u = (px + 0.5) / canvasW;
+          const halfHeight = 0.94 * Math.pow(Math.sin(Math.min(1, u * 1.06) * Math.PI / 2), 0.78);
+          if (halfHeight <= 0.001) continue;
+          const d = Math.abs(v) / halfHeight;
+          if (d >= 1) continue;
+          const edge = 1 - d;
+          const verticalAlpha = edge * edge * (3 - 2 * edge);
+          const tipAlpha = Math.pow(Math.min(1, u * 4.5), 1.25);
+          const alpha = verticalAlpha * tipAlpha;
+          if (alpha <= 0.002) continue;
+          const hot = Phaser.Math.Clamp((u - 0.12) / 0.78, 0, 1);
+          const index = (py * canvasW + px) * 4;
+          image.data[index] = 255;
+          image.data[index + 1] = Math.round(183 + 64 * hot);
+          image.data[index + 2] = Math.round(3 + 201 * hot);
+          image.data[index + 3] = Math.round(255 * alpha);
+        }
+      }
+      ctx.putImageData(image, 0, 0);
+    });
+    this.bakeCanvasTexture('thruster-ember', 24, 6, (ctx) => {
+      const g = ctx.createLinearGradient(0, 0, 24, 0);
+      g.addColorStop(0, 'rgba(255,183,3,0)');
+      g.addColorStop(0.3, 'rgba(255,183,3,0.7)');
+      g.addColorStop(0.65, 'rgba(255,247,204,1)');
+      g.addColorStop(1, 'rgba(255,247,204,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 24, 6);
+      ctx.globalCompositeOperation = 'destination-in';
+      const v = ctx.createLinearGradient(0, 0, 0, 6);
+      v.addColorStop(0, 'rgba(0,0,0,0)');
+      v.addColorStop(0.5, 'rgba(0,0,0,1)');
+      v.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = v;
+      ctx.fillRect(0, 0, 24, 6);
+      ctx.globalCompositeOperation = 'source-over';
+    });
+    const flameDepth = 2.6;
+    this.thrusterFlameOuter = this.add.image(-1000, -1000, 'thruster-flame').setOrigin(1, 0.5).setDepth(flameDepth).setBlendMode(Phaser.BlendModes.ADD).setTint(0xFF6B00).setVisible(false);
+    this.thrusterFlameInner = this.add.image(-1000, -1000, 'thruster-flame').setOrigin(1, 0.5).setDepth(flameDepth + 0.02).setBlendMode(Phaser.BlendModes.ADD).setVisible(false);
+    this.thrusterEmbers = Array.from({ length: 12 }, () => ({
+      sprite: this.add.image(-1000, -1000, 'thruster-ember').setOrigin(0.5, 0.5).setDepth(flameDepth - 0.05).setBlendMode(Phaser.BlendModes.ADD).setVisible(false),
+      age: 1, life: 0.24, vx: 0, vy: 0,
+    }));
     this.sternWakeRibbon = this.add.image(-LAYOUT.bargeWidth * 0.52, 30, 'stern-wake-ribbon').setOrigin(1, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.55);
     this.bowWakeRibbon = this.add.image(LAYOUT.bargeWidth * 0.36, 24, 'bow-wake-ribbon').setOrigin(0.5, 0.5).setBlendMode(Phaser.BlendModes.ADD).setAlpha(0.8);
-    this.thrusterGraphics = this.add.graphics();
     this.hullDynamicGraphics = this.add.graphics();
     this.bowWakeRibbon.setVisible(false).setAlpha(0);
-    this.bargeVisual.add([this.sternWakeRibbon, this.thrusterGraphics, this.bargeHull, this.hullDynamicGraphics]);
+    this.bargeVisual.add([this.sternWakeRibbon, this.bargeHull, this.hullDynamicGraphics]);
     this.crane = this.add.container(this.craneX, LAYOUT.craneY);
     this.drawCrane();
     this.aimGraphics = this.add.graphics().setDepth(8);
@@ -1607,6 +1660,7 @@ export class GameScene extends Phaser.Scene {
     this.lastBridgeLeg = -1; this.portFlashIntensity = 0; this.portAheadBadge?.setVisible(false);
     this.activePopups.forEach(({ container }) => container.destroy()); this.activePopups = [];
     this.speedBoost = { timer: 0, duration: SURGE_SECONDS, envelope: 0 };
+    this.thrusterEmberClock = 0;
     this.planingPitch = 0;
     this.scene.get('UiScene')?.events.emit('reset');
     this.retries += 1;
@@ -2398,45 +2452,83 @@ export class GameScene extends Phaser.Scene {
       .setScale(0.8 + speedFactor * 0.35 + boostEnv * 0.95, 0.78 + boostEnv * 0.58)
       .setAlpha(0.4 + speedFactor * 0.2 + boostEnv * 0.4);
 
-    // Multi-layer animated jet plume extending from riveted stern thruster nozzle (local x: -289, y: 7)
-    this.thrusterGraphics.clear();
-    if (!this.gameOver) {
-      const nozzleX = -289;
-      const nozzleY = 7;
-      const flicker = 0.88 + 0.12 * Math.sin(this.visualTime * 42) + 0.08 * Math.cos(this.visualTime * 67);
-      const baseLen = (34 + speedFactor * 48) * (1 + boostEnv * 1.05) * flicker;
-      const halfSpread = (8 + speedFactor * 4 + boostEnv * 6) * (0.94 + 0.06 * Math.sin(this.visualTime * 35));
+    // Feathered stern thruster plume anchored at the riveted nozzle exit, behind hull & foreground lava
+    const visualBoost = Phaser.Math.Clamp(boostEnv, 0, 1);
+    if (this.gameOver) {
+      this.thrusterFlameOuter.setVisible(false);
+      this.thrusterFlameInner.setVisible(false);
+      for (const ember of this.thrusterEmbers) { ember.age = ember.life; ember.sprite.setVisible(false); }
+    } else {
+      const nozzle = this.worldPosition(-289, 7);
+      const dampedTilt = Phaser.Math.Clamp(visualAngle * 0.25, -Math.PI / 30, Math.PI / 30);
+      const speedNorm = Phaser.Math.Clamp((speedFactor - 0.15) / 1.2, 0, 1);
+      const cruiseLen = this.started ? Phaser.Math.Linear(57, 64, speedNorm) : 40;
+      const baseLen = Phaser.Math.Clamp((cruiseLen + 52 * visualBoost) * this.worldScale, 39, 114);
+      const outerHeight = Phaser.Math.Clamp((20 + baseLen * 0.16 + visualBoost * 6) * this.worldScale, 22, 44);
+      const t = this.visualTime;
+      const outerFlickerX = 0.98 + 0.10 * Math.sin(t * 30 + 0.7);
+      const outerFlickerY = 0.94 + 0.12 * Math.sin(t * 37);
+      const innerFlicker = 0.9 + 0.1 * Math.sin(t * 55) + 0.06 * Math.cos(t * 91);
+      const texW = this.thrusterFlameOuter.width;
+      const texH = this.thrusterFlameOuter.height;
 
-      // Outer amber-to-orange plasma sheath
-      this.thrusterGraphics.fillStyle(boostEnv > 0.05 ? 0xFF8A1E : 0xFF6B2B, 0.55 + boostEnv * 0.3);
-      this.thrusterGraphics.fillTriangle(nozzleX, nozzleY - halfSpread, nozzleX, nozzleY + halfSpread, nozzleX - baseLen * 1.08, nozzleY);
+      this.thrusterFlameOuter
+        .setVisible(true)
+        .setPosition(nozzle.x, nozzle.y)
+        .setRotation(dampedTilt)
+        .setTint(0xFF6B00)
+        .setAlpha(Math.min(0.65, 0.48 + visualBoost * 0.15 + speedNorm * 0.04))
+        .setScale(
+          Math.min(1.45, (baseLen / texW) * outerFlickerX),
+          Math.min(1.45, (outerHeight / texH) * outerFlickerY),
+        );
+      this.thrusterFlameInner
+        .setVisible(true)
+        .setPosition(nozzle.x, nozzle.y)
+        .setRotation(dampedTilt + Math.sin(t * 39) * 0.015)
+        .clearTint()
+        .setAlpha(0.82 + 0.18 * (0.5 + 0.5 * Math.sin(t * 47)))
+        .setScale(
+          Math.min(1.45, (baseLen * 0.45 * innerFlicker) / texW),
+          Math.min(1.45, (outerHeight * 0.6 * (0.9 + 0.1 * Math.sin(t * 63))) / texH),
+        );
 
-      // Mid cyan-to-gold high-velocity sheath
-      this.thrusterGraphics.fillStyle(boostEnv > 0.05 ? 0xFFD166 : 0x38BDF8, 0.76 + boostEnv * 0.2);
-      this.thrusterGraphics.fillTriangle(nozzleX, nozzleY - halfSpread * 0.68, nozzleX, nozzleY + halfSpread * 0.68, nozzleX - baseLen * 0.82, nozzleY);
-
-      // White-hot inner core
-      this.thrusterGraphics.fillStyle(0xFFFBEB, 0.95);
-      this.thrusterGraphics.fillTriangle(nozzleX, nozzleY - halfSpread * 0.34, nozzleX, nozzleY + halfSpread * 0.34, nozzleX - baseLen * 0.46, nozzleY);
-
-      // Flickering shock-diamond rings along the plume axis
-      const diamondCount = boostEnv > 0.05 ? 4 : 2;
-      for (let d = 1; d <= diamondCount; d += 1) {
-        const t = d / (diamondCount + 0.8);
-        const dx = nozzleX - baseLen * t * 0.82;
-        const dw = Math.max(2, halfSpread * (1 - t * 0.65) * 0.7);
-        const pulse = 0.55 + 0.45 * Math.sin(this.visualTime * 48 - d * 1.7);
-        this.thrusterGraphics.lineStyle(1.6, boostEnv > 0.05 ? 0xFFFBEB : 0x7DD3FC, pulse * 0.9);
-        this.thrusterGraphics.strokeCircle(dx, nozzleY, dw);
+      this.thrusterEmberClock -= dt;
+      if (this.thrusterEmberClock <= 0) {
+        this.thrusterEmberClock = 0.03 - visualBoost * 0.01;
+        const ember = this.thrusterEmbers.find((entry) => entry.age >= entry.life);
+        if (ember) {
+          const backAngle = Math.PI + dampedTilt;
+          const spread = outerHeight * 0.5;
+          const lateral = (Math.random() - 0.5) * spread;
+          const dirX = Math.cos(backAngle), dirY = Math.sin(backAngle);
+          const speed = (170 + Math.random() * 130) * (1 + visualBoost * 0.55);
+          const jitter = (Math.random() - 0.5) * 0.3;
+          ember.sprite
+            .setVisible(true)
+            .setPosition(nozzle.x + dirX * 2 - dirY * lateral, nozzle.y + dirY * 2 + dirX * lateral)
+            .setRotation(backAngle + jitter)
+            .setTint(Math.random() < 0.5 ? 0xFFE066 : 0xFF8A1E);
+          ember.age = 0;
+          ember.life = 0.18 + Math.random() * 0.14;
+          ember.vx = Math.cos(backAngle + jitter) * speed;
+          ember.vy = Math.sin(backAngle + jitter) * speed;
+        }
       }
-
-      // Short spark streaks shooting backward
-      for (let s = 0; s < 4; s += 1) {
-        const phase = ((this.visualTime * 5.2 + s * 0.27) % 1);
-        const sx = nozzleX - baseLen * (0.35 + phase * 0.85);
-        const sy = nozzleY + Math.sin(s * 2.4 + this.visualTime * 16) * halfSpread * 0.55;
-        this.thrusterGraphics.lineStyle(1.5, s % 2 === 0 ? 0xFFE066 : 0xFFFFFF, (1 - phase) * (0.65 + boostEnv * 0.35));
-        this.thrusterGraphics.lineBetween(sx, sy, sx - 12 - boostEnv * 10, sy);
+      const nozzleDirX = Math.cos(Math.PI + dampedTilt), nozzleDirY = Math.sin(Math.PI + dampedTilt);
+      for (const ember of this.thrusterEmbers) {
+        if (ember.age >= ember.life) { ember.sprite.setVisible(false); continue; }
+        ember.age += dt;
+        if (ember.age >= ember.life) { ember.sprite.setVisible(false); continue; }
+        const x = ember.sprite.x + ember.vx * dt;
+        const y = ember.sprite.y + ember.vy * dt;
+        const behind = (x - nozzle.x) * nozzleDirX + (y - nozzle.y) * nozzleDirY;
+        if (behind > 140) { ember.age = ember.life; ember.sprite.setVisible(false); continue; }
+        const remaining = 1 - ember.age / ember.life;
+        ember.sprite
+          .setPosition(x, y)
+          .setAlpha(Math.pow(remaining, 1.4) * (0.6 + visualBoost * 0.35))
+          .setScale(0.35 + remaining * 0.45, 0.3 + remaining * 0.4);
       }
     }
 
