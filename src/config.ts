@@ -102,7 +102,6 @@ export const LAYOUT = {
   dropXMax: BARGE_CENTER_X + (GRID_COLUMNS - 1) * CELL_SIZE / 2,
   laserTop: 176, laserBottom: 438,
 } as const;
-export const CRANE_SPRING_OMEGA = 22;
 export const AUDIO = {
   landStartHz: 180, landEndHz: 95, landDuration: 0.09, landClankHz: 740,
   hammerStartHz: 110, hammerEndHz: 32, hammerDuration: 0.22, steamDuration: 0.18,
