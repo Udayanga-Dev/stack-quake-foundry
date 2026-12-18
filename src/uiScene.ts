@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { SMASH_ZONE_HEIGHT } from './config';
 import { audio } from './audio';
 import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PERK_STRIP_SECONDS, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance, responsiveState } from './config';
 import { hasExternalBannerAd } from './portal';
@@ -86,6 +87,7 @@ export class UiScene extends Phaser.Scene {
   private scrapText!: Phaser.GameObjects.Text;
 
   private smashButton!: Phaser.GameObjects.Container;
+  private smashZone!: Phaser.GameObjects.Rectangle;
   private smashFrame!: Phaser.GameObjects.Graphics;
   private smashLabel!: Phaser.GameObjects.Text;
   private cooldownFill!: Phaser.GameObjects.Graphics;
@@ -223,6 +225,18 @@ export class UiScene extends Phaser.Scene {
     this.smashButton.on('pointerdown', () => { if (this.compactHud || this.touchDevice) this.smashButton.setScale(.96); });
     this.smashButton.on('pointerup', () => this.smashButton.setScale(this.compactHud ? 1 : Math.min(1, (this.width - 24) / 320)));
     this.smashButton.on('pointerupoutside', () => this.smashButton.setScale(this.compactHud ? 1 : Math.min(1, (this.width - 24) / 320)));
+    this.smashZone = this.add.rectangle(0, 0, 1, 1, 0x000000, 0.001).setDepth(21).setInteractive();
+    this.smashZone.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
+      event.stopPropagation();
+      const weldReady = this.state.hasValidWeld && this.state.weldCount >= 2;
+      if (weldReady && typeof navigator !== 'undefined') navigator.vibrate?.(15);
+      this.tweens.killTweensOf(this.smashButton);
+      this.smashButton.setScale(.97);
+      this.tweens.add({ targets: this.smashButton, scale: 1, duration: 110, ease: 'Back.Out', onComplete: () => {
+        if (this.state.hasValidWeld && this.state.weldCount >= 2) this.tweens.add({ targets: this.smashButton, alpha: .88, duration: 420, yoyo: true, repeat: -1 });
+      } });
+      this.scene.get('GameScene').events.emit('smash');
+    });
 
     this.events.on('hud', (s: HudState) => this.updateHud(s));
     this.events.on('cooldown', (value: number) => { this.state.cooldown = value; this.updateCooldown(); });
@@ -254,7 +268,8 @@ export class UiScene extends Phaser.Scene {
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
     this.scale.off('resize', this.handleResize, this);
     this.scale.on('resize', this.handleResize, this);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off('resize', this.handleResize, this));
+    window.addEventListener('stackquake-touchchange', this.handleTouchChange);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { this.scale.off('resize', this.handleResize, this); window.removeEventListener('stackquake-touchchange', this.handleTouchChange); });
     this.input.keyboard?.off('keydown', this.onMenuKeyDown, this);
     this.input.keyboard?.on('keydown', this.onMenuKeyDown, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.input.keyboard?.off('keydown', this.onMenuKeyDown, this));
@@ -270,6 +285,7 @@ export class UiScene extends Phaser.Scene {
     }
     this.input.keyboard?.off('keydown', this.onMenuKeyDown, this);
     this.scale.off('resize', this.handleResize, this);
+    window.removeEventListener('stackquake-touchchange', this.handleTouchChange);
     this.destroyPerkStrip();
     this.clearOverlay();
   }
@@ -289,44 +305,45 @@ export class UiScene extends Phaser.Scene {
     if (this.compactHud) {
       const top = this.safeTop;
       const edge = Math.max(8, Math.min(14, width * .03));
-      this.headerBar?.setOrigin(.5, 0).setPosition(width / 2, 0).setSize(width, 98 + top);
+      this.headerBar?.setOrigin(.5, 0).setPosition(width / 2, 0).setSize(width, 112 + top);
       this.hudModules?.clear();
-      this.hudModules.fillStyle(0x080C14, .94).fillRect(0, 0, width, 98 + top);
-      this.hudModules.fillStyle(0x080C14, .72).fillRect(0, 98 + top, width, 8);
-      this.hudModules.lineStyle(1, 0x334155, .75).lineBetween(0, 98 + top, width, 98 + top);
-      this.scoreCaption?.setPosition(edge, top + 6);
-      this.scoreText?.setPosition(edge, top + 22).setFontSize(width < 380 ? 22 : 24);
+      this.hudModules.fillStyle(0x080C14, .96).fillRect(0, 0, width, 112 + top);
+      this.hudModules.fillStyle(0x080C14, .72).fillRect(0, 112 + top, width, 8);
+      this.hudModules.lineStyle(1, 0x334155, .75).lineBetween(0, 112 + top, width, 112 + top);
+      this.scoreCaption?.setPosition(12, top + 8);
+      this.scoreText?.setPosition(12, top + 24).setFontSize(width < 380 ? 20 : 22);
       this.comboBg?.clear();
-      this.comboText?.setPosition(edge + (width < 380 ? 102 : 116), top + 37).setFontSize(14);
-      const controlsRight = width - edge;
-      const btnGap = 43;
-      const soundX = controlsRight - 20, pauseX = soundX - btnGap, musicX = pauseX - btnGap;
-      const btnY = top + 27;
+      this.comboText?.setPosition(12 + (width < 380 ? 92 : 104), top + 39).setFontSize(13);
+      const soundX = width - 30, pauseX = soundX - 44, musicX = pauseX - 44;
+      const btnY = top + 30;
       for (const [button, x] of [[this.musicButton, musicX], [this.pauseButton, pauseX], [this.soundButton, soundX]] as const) {
-        button?.setPosition(x, btnY).setSize(38, 38);
+        button?.setPosition(x, btnY).setSize(36, 36);
         button?.setInteractive(new Phaser.Geom.Rectangle(-22, -22, 44, 44), Phaser.Geom.Rectangle.Contains);
       }
       this.drawButtonIcons(pauseX, btnY, musicX, btnY, soundX, btnY, this.state.muted, this.state.musicMuted);
-      const metaX = Math.max(edge + 160, musicX - 28);
-      this.bestCaption?.setPosition(metaX, top + 11).setOrigin(1, .5).setFontSize(10).setVisible(true);
-      this.bestText?.setPosition(metaX, top + 28).setFontSize(13).setVisible(true);
-      this.sectorText?.setPosition(metaX, top + 52).setFontSize(9).setVisible(true);
-      this.scrapText?.setPosition(metaX, top + 60).setFontSize(9).setVisible(false);
-      const nextX = edge + 19;
-      this.nextCaption?.setPosition(nextX, top + 68).setVisible(true);
-      this.nextFrame?.setPosition(nextX, top + 85).setSize(34, 26);
-      this.nextPreview?.setPosition(nextX, top + 85).setDisplaySize(30, 24);
-      const barLeft = edge + 46;
-      const barRight = Math.max(barLeft + 80, width - edge);
+      const metaX = Math.max(124, musicX - 30);
+      this.bestCaption?.setPosition(metaX, top + 9).setOrigin(1, .5).setFontSize(9).setVisible(true);
+      this.bestText?.setPosition(metaX, top + 27).setFontSize(12).setVisible(true);
+      this.sectorText?.setPosition(12, top + 53).setOrigin(0, .5).setFontSize(9).setVisible(true);
+      this.scrapText?.setVisible(false);
+      const nextX = 33;
+      this.nextCaption?.setPosition(nextX, top + 72).setVisible(true);
+      this.nextFrame?.setPosition(nextX, top + 94).setSize(32, 26);
+      this.nextPreview?.setPosition(nextX, top + 94).setDisplaySize(28, 24);
+      const barLeft = 64;
+      const barRight = width - 12;
       const centerX = (barLeft + barRight) / 2;
-      this.portText?.setPosition(centerX, top + 62).setFontSize(width < 380 ? 10 : 11).setOrigin(.5);
-      this.loadText?.setPosition(barLeft + 30, top + 91).setFontSize(9).setOrigin(0, .5);
-      this.tiltText?.setPosition(centerX, top + 91).setFontSize(9).setOrigin(.5);
-      this.speedText?.setPosition(barRight, top + 91).setFontSize(9).setOrigin(1, .5);
-      this.smashW = Math.min(width - 32, 360);
-      this.smashH = 56;
-      this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - this.safeBottom - this.smashH / 2 - 8).setScale(1);
-      this.smashButton?.setSize(this.smashW, this.smashH).setInteractive(new Phaser.Geom.Rectangle(-this.smashW / 2, -this.smashH / 2, this.smashW, this.smashH), Phaser.Geom.Rectangle.Contains);
+      this.portText?.setPosition(barLeft, top + 63).setFontSize(width < 380 ? 10 : 11).setOrigin(0, .5);
+      this.loadText?.setPosition(barLeft, top + 101).setFontSize(9).setOrigin(0, .5);
+      this.tiltText?.setPosition(centerX, top + 101).setFontSize(9).setOrigin(.5, .5);
+      this.speedText?.setPosition(barRight, top + 101).setFontSize(9).setOrigin(1, .5);
+      this.smashW = Math.min(width - 20, 520);
+      this.smashH = 68;
+      const smashZoneY = height - AD_RAIL_HEIGHT - this.safeBottom - 54;
+      this.smashButton?.setPosition(width / 2, smashZoneY).setScale(1).setSize(this.smashW, this.smashH);
+      this.smashButton?.disableInteractive();
+      this.smashZone?.setPosition(width / 2, smashZoneY).setSize(width, SMASH_ZONE_HEIGHT)
+        .setInteractive(new Phaser.Geom.Rectangle(-width / 2, -SMASH_ZONE_HEIGHT / 2, width, SMASH_ZONE_HEIGHT), Phaser.Geom.Rectangle.Contains);
       this.lastBarsKey = '';
       this.lastCooldownKey = '';
       this.updateButton(true);
@@ -337,6 +354,7 @@ export class UiScene extends Phaser.Scene {
       return;
     }
     this.smashW = 316; this.smashH = 44;
+    this.smashZone?.disableInteractive().setPosition(-1000, -1000);
     this.headerBar?.setOrigin(.5, .5);
 
     this.headerBar?.setPosition(width / 2, HUD_HEIGHT / 2).setSize(width, HUD_HEIGHT);
@@ -381,6 +399,14 @@ export class UiScene extends Phaser.Scene {
     // Bottom smash/weld button above minimal 48px ad safe rail
     const btnScale = Math.min(1, (width - 24) / 320);
     this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - 32).setScale(btnScale);
+    this.smashButton?.setSize(this.smashW, this.smashH).setInteractive(new Phaser.Geom.Rectangle(-158, -22, 316, 44), Phaser.Geom.Rectangle.Contains);
+    if (this.touchDevice) {
+      this.smashW = Math.min(width - 20, 520); this.smashH = 68;
+      const smashZoneY = height - AD_RAIL_HEIGHT - this.safeBottom - SMASH_ZONE_HEIGHT / 2;
+      this.smashButton?.setPosition(width / 2, smashZoneY).setScale(1).setSize(this.smashW, this.smashH).disableInteractive();
+      this.smashZone?.setPosition(width / 2, smashZoneY).setSize(width, SMASH_ZONE_HEIGHT)
+        .setInteractive(new Phaser.Geom.Rectangle(-width / 2, -SMASH_ZONE_HEIGHT / 2, width, SMASH_ZONE_HEIGHT), Phaser.Geom.Rectangle.Contains);
+    }
     this.lastBarsKey = '';
     this.lastCooldownKey = '';
     this.updateButton(true);
@@ -438,6 +464,7 @@ export class UiScene extends Phaser.Scene {
   }
 
   private handleResize(size: Phaser.Structs.Size): void { this.layout(size.width, size.height); }
+  private handleTouchChange = (): void => this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
 
   public update(_time: number, deltaMs: number): void {
     if (!this.perkStrip || !this.perkStripTimerFill || this.perkStripRemaining <= 0) return;
@@ -516,7 +543,7 @@ export class UiScene extends Phaser.Scene {
     }
 
     if (boosting) {
-      this.setTextCached(this.speedText, `BOOST ${state.boostMultiplier.toFixed(1)}x`);
+      this.setTextCached(this.speedText, this.compactHud ? 'BOOST' : `BOOST ${state.boostMultiplier.toFixed(1)}x`);
       this.setColorCached(this.speedText, '#FFB800');
     } else {
       this.setTextCached(this.speedText, `${Math.round(state.speed)} KT`);
@@ -552,9 +579,9 @@ export class UiScene extends Phaser.Scene {
     const centerW = narrow ? Math.min(300, this.width * 0.42) : Math.min(440, Math.max(340, this.width * 0.36));
 
     // Thin 6px progress bar
-    const barW = this.compactHud ? Math.max(80, this.width - 76 - Math.max(8, this.width * .03)) : Math.min(narrow ? 190 : 330, centerW - 16);
-    const barX = this.compactHud ? Math.max(48, this.width * .03 + 38) : centerX - barW / 2;
-    const barY = this.compactHud ? top + 76 : 25;
+    const barW = this.compactHud ? Math.max(80, this.width - 76) : Math.min(narrow ? 190 : 330, centerW - 16);
+    const barX = this.compactHud ? 64 : centerX - barW / 2;
+    const barY = this.compactHud ? top + 79 : 25;
     const barH = 6;
     const progress = Phaser.Math.Clamp(this.state.portProgress, 0, 1);
 
@@ -572,8 +599,8 @@ export class UiScene extends Phaser.Scene {
     const pips = Phaser.Math.Clamp(this.state.quotaPips ?? 0, 0, quotaTarget);
     const pipStep = quotaTarget > 3 ? 14 : 16;
     for (let i = 0; i < quotaTarget; i += 1) {
-      const cx = this.compactHud ? barX + barW - 12 - (quotaTarget - 1 - i) * 12 : centerX + (i - (quotaTarget - 1) / 2) * pipStep;
-      const cy = this.compactHud ? top + 62 : 41;
+      const cx = this.compactHud ? this.width - 18 - (quotaTarget - 1 - i) * 12 : centerX + (i - (quotaTarget - 1) / 2) * pipStep;
+      const cy = this.compactHud ? top + 63 : 41;
       const filled = i < pips;
       this.quotaGraphics.fillStyle(filled ? 0xFFD166 : 0x1E293B, filled ? 1 : 0.9);
       this.quotaGraphics.lineStyle(1, filled ? 0xFFFBEB : 0x475569, 0.95);
@@ -587,7 +614,8 @@ export class UiScene extends Phaser.Scene {
     this.telemGraphics.clear();
     if ((this.state.boostRatio ?? 0) > 0.01) {
       const badgeStep = narrow ? Math.min(88, centerW * 0.32) : Math.min(130, centerW * 0.31);
-      const boostW = 56, boostX = this.compactHud ? centerX : centerX + badgeStep - boostW / 2, boostY = this.compactHud ? top + 97 : 65;
+      if (this.compactHud) return;
+      const boostW = 56, boostX = centerX + badgeStep - boostW / 2, boostY = 65;
       this.telemGraphics.fillStyle(0x111722, 0.9).fillRoundedRect(boostX, boostY, boostW, 3, 1.5);
       this.telemGraphics.fillStyle(0xF59E0B, 1).fillRoundedRect(boostX, boostY, Math.max(2, boostW * Phaser.Math.Clamp(this.state.boostRatio, 0, 1)), 3, 1.5);
     }
@@ -687,7 +715,7 @@ export class UiScene extends Phaser.Scene {
       fontStyle: 'bold',
       align: 'center',
     }).setOrigin(0.5);
-    bg.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); action(); });
+    bg.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => { event.stopPropagation(); audio.unlock(); audio.playUiClick(); action(); });
     parent.add([bg, text]);
   }
 
@@ -698,7 +726,7 @@ export class UiScene extends Phaser.Scene {
     const cx = this.width / 2, cy = this.height / 2;
     const cardW = this.compactHud ? Math.min(this.width - 28, 460) : Math.min(470, this.width - 28), cardH = Math.min(410, this.height - 28);
     const backdrop = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.62).setInteractive();
-    backdrop.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('play'); });
+    backdrop.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => { event.stopPropagation(); audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('play'); });
     this.overlay.add(backdrop);
     this.panel(this.overlay, cx, cy, cardW, cardH, GOLD);
     this.overlay.add(this.add.text(cx, cy - cardH * 0.34, 'STACK-QUAKE FOUNDRY', {
@@ -743,7 +771,8 @@ export class UiScene extends Phaser.Scene {
       const bg = this.add.rectangle(x, y, bw, bh, selected ? 0x2F2412 : 0x0F172A, 1)
         .setStrokeStyle(1.5, selected ? 0xFCD34D : unlocked ? 0x475569 : affordable ? 0x38BDF8 : 0x334155, 1)
         .setInteractive({ useHandCursor: unlocked || affordable });
-      bg.on('pointerdown', () => {
+      bg.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
+        event.stopPropagation();
         audio.unlock();
         let next = this.readHullProgress();
         if (unlocked || next.scrap >= hull.cost) {
@@ -848,7 +877,7 @@ export class UiScene extends Phaser.Scene {
     const compact = this.compactHud || this.width < 520;
     const touchLayout = compact || this.touchDevice;
     const startX = compact ? 8 : 14;
-    const targetY = this.compactHud ? 98 + this.safeTop + 6 : HUD_HEIGHT + 8;
+    const targetY = this.compactHud ? 112 + this.safeTop + 6 : HUD_HEIGHT + 8;
     const container = this.add.container(startX, animateIn ? targetY - 16 : targetY).setDepth(40);
     if (animateIn) container.setAlpha(0);
     const gap = 7;
