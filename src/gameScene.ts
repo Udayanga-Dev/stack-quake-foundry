@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CRANE_EDGE_DEADZONE_PX, CRANE_SPRING_OMEGA, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LONG_LEG_FRACTIONS, BRIDGE_LONG_LEG_MIN, BRIDGE_LONG_LEG_PORT_CLEARANCE, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, CELL_SIZE, COLORS, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRAND_SMELTER_SCORE_MULT, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_BOOST_MULTIPLIER, MAX_STACK_ROWS, MUTATOR_FX, MUTATORS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PERKS, PERK_MAX_STACK, PHYSICS, PORT_AHEAD_ALERT_METERS, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX } from './config';
+import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CRANE_EDGE_DEADZONE_PX, CRANE_SPRING_OMEGA, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LONG_LEG_FRACTIONS, BRIDGE_LONG_LEG_MIN, BRIDGE_LONG_LEG_PORT_CLEARANCE, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, CELL_SIZE, COLORS, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRAND_SMELTER_SCORE_MULT, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_BOOST_MULTIPLIER, MAX_STACK_ROWS, MUTATOR_FX, MUTATORS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PERKS, PERK_MAX_STACK, PHYSICS, PORT_AHEAD_ALERT_METERS, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX, responsiveState } from './config';
 import { GOLD_FLUX_COLOR, HULLS, PERK_AUTO_COOLANT_LOAD, PERK_AUTO_COOLANT_TILT_DEG, PERK_STRIP_SECONDS, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, ZONE_LOOP_LENGTH, ZONE_SCRAP_LOOP_BONUS, GRAND_SMELTER_SCRAP_MULT, isGrandSmelter, legDistance, portQuota, type HullId, type MutatorId, type PerkId } from './config';
 import { audio, type SmashTier } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, PERK_MULTIPLIERS, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type CruiseState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
@@ -237,6 +237,12 @@ export class GameScene extends Phaser.Scene {
   private hullId: HullId = 'standard';
   private unlockedHulls: string[] = ['standard'];
   private singleHint?: Phaser.GameObjects.Text;
+  private aimPointerId: number | null = null;
+  private isPortraitLayout = false;
+  private isCompactLayout = false;
+  private safeTopInset = 0;
+  private safeBottomInset = 0;
+  private craneBaseY: number = LAYOUT.craneY;
 
   public constructor() { super('GameScene'); }
 
@@ -245,6 +251,8 @@ export class GameScene extends Phaser.Scene {
     this.time.removeAllEvents();
     for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk']) this.events.off(event);
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
+    this.input.off('pointerupoutside');
+    this.aimPointerId = null;
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
     this.adBusy = false;
@@ -456,9 +464,9 @@ export class GameScene extends Phaser.Scene {
     this.bridgeShoulderLamps = [-1, 1].map(() => this.add.image(-1000, -1000, 'landmark-lamp').setDisplaySize(12, 12).setDepth(5.4).setVisible(false));
     this.clearanceDash = this.add.tileSprite(-1000, -1000, 900, 8, 'clearance-dash').setOrigin(.5).setDepth(5.25).setVisible(false);
     this.bridgePassShadow = this.add.image(-1000, -1000, 'landmark-pass-shadow').setDepth(6.3).setAlpha(.34).setVisible(false);
-    const touchHints = this.sys.game.device.input.touch;
+    const touchHints = responsiveState(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT).isTouchDevice;
     this.keyHints = [];
-    this.singleHint = this.add.text(GAME_WIDTH / 2, 208, touchHints ? 'DRAG TO AIM  ·  TAP TO DROP  ·  TAP TO SMASH' : 'A / D AIM  ·  CLICK / S DROP  ·  SPACE SMASH', {
+    this.singleHint = this.add.text(GAME_WIDTH / 2, 208, touchHints ? 'DRAG TO AIM  ·  RELEASE TO DROP' : 'A / D AIM  ·  CLICK / S DROP  ·  SPACE SMASH', {
       fontFamily: UI_FONT, fontSize: '12px', color: '#CBD5E1', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 10, y: 4 },
     }).setOrigin(.5).setDepth(5).setAlpha(.8);
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(6).setVisible(false));
@@ -571,7 +579,7 @@ export class GameScene extends Phaser.Scene {
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
     this.events.on('play', () => this.beginRun());
-    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
+    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.aimPointerId = null; this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
     this.events.on('resume', () => { this.scene.resume(); gameplayStart(); audio.setMusicPaused(false); this.scene.get('UiScene')?.events.emit('resumed'); });
     this.events.on('pickPerk', (index: number) => this.pickPerk(index));
     this.events.on('revive', () => void this.revive());
@@ -587,9 +595,17 @@ export class GameScene extends Phaser.Scene {
     });
     this.input.keyboard?.on('keydown', this.onKeyDown, this);
     this.input.keyboard?.on('keyup', this.onKeyUp, this);
+    if (this.input.manager.pointers.length < 2) this.input.addPointer(1);
+    const clearAim = () => { this.aimPointerId = null; };
+    document.addEventListener('visibilitychange', clearAim);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => document.removeEventListener('visibilitychange', clearAim));
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
       if (this.gameOver) return;
-      const nextAim = this.snapAim(pointer.x);
+      const responsive = responsiveState(this.viewportWidth, this.viewportHeight);
+      const dragging = this.aimPointerId === pointer.id;
+      if ((responsive.isCompactHud || responsive.isTouchDevice) && !dragging) return;
+      if (this.aimPointerId !== null && !dragging) return;
+      const nextAim = dragging ? this.snapAimStable(pointer.x) : this.snapAim(pointer.x);
       if (nextAim !== this.aimTargetX) {
         audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
         this.aimTargetX = nextAim;
@@ -597,14 +613,35 @@ export class GameScene extends Phaser.Scene {
     });
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       audio.unlock();
-      if (this.gameOver) return;
+      if (this.gameOver || this.scene.isPaused() || this.aimPointerId !== null) return;
+      if (pointer.y < 76 || pointer.y >= this.viewportHeight - 102 || (this.perkPickerActive && pointer.y < 142)) return;
       if (pointer.button === 2) { this.smash(); return; }
+      const responsive = responsiveState(this.viewportWidth, this.viewportHeight);
+      if (responsive.isCompactHud || responsive.isTouchDevice) {
+        const buttonTop = this.viewportHeight - 48 - responsive.safeAreaBottom - 72;
+        const playfieldTop = 162 + responsive.safeAreaTop;
+        if (pointer.y < playfieldTop || pointer.y >= buttonTop) return;
+        if (!this.started) return;
+        this.singleHint?.setText('DRAG TO AIM  ·  RELEASE TO DROP');
+        this.aimPointerId = pointer.id;
+        const nextAim = this.snapAimStable(pointer.x);
+        if (nextAim !== this.aimTargetX) audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
+        this.aimTargetX = nextAim;
+        return;
+      }
       const nextAim = this.snapAim(pointer.x);
       if (nextAim !== this.aimTargetX) audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
       this.aimTargetX = nextAim;
       this.beginRun();
       this.dropBlock();
     });
+    const releaseAim = (pointer: Phaser.Input.Pointer) => {
+      if (this.aimPointerId !== pointer.id) return;
+      this.aimPointerId = null;
+      if (!this.gameOver && !this.scene.isPaused()) this.dropBlock();
+    };
+    this.input.on('pointerup', releaseAim);
+    this.input.on('pointerupoutside', releaseAim);
     this.input.mouse?.disableContextMenu();
     this.renderWorld();
     this.emitHud();
@@ -1542,10 +1579,17 @@ export class GameScene extends Phaser.Scene {
   }
   private layout(width: number, height: number): void {
     this.viewportWidth = Math.max(320, width); this.viewportHeight = Math.max(360, height);
+    const responsive = responsiveState(width, height);
+    this.isPortraitLayout = responsive.isPortrait;
+    this.isCompactLayout = responsive.isCompactHud;
+    this.safeTopInset = responsive.safeAreaTop; this.safeBottomInset = responsive.safeAreaBottom;
+    this.aimPointerId = null;
     const narrow = width < height * 0.78;
     this.baseAnchorX = narrow ? width * 0.5 : width * 0.38;
     this.bargeX = this.baseAnchorX + this.boatSurge.offset;
-    this.worldScale = narrow ? Math.min(1, width / 650) : Math.min(1, height / 720);
+    this.worldScale = this.isPortraitLayout
+      ? Math.min(1, Math.max(.2, (width / 2 - 20 - BOAT_SURGE_LUNGE_PX) / ((LAYOUT.bargeWidth * Math.cos(TIP_ANGLE) + LAYOUT.bargeHeight * Math.sin(TIP_ANGLE)) / 2)))
+      : narrow ? Math.min(1, width / 650) : Math.min(1, height / 720);
     this.aimX = this.baseAnchorX + cellCenterX(4) * this.worldScale; this.aimTargetX = this.aimX; this.rigX = this.aimX; this.rigVelocity = 0;
     const riverY = Math.min(height - 118, Math.max(height * 0.76, 300));
     this.riverSurfaceY = riverY;
@@ -1567,18 +1611,20 @@ export class GameScene extends Phaser.Scene {
     this.boostHazeBaseY = riverY - 300;
     this.boostHazeTile?.setPosition(-128, this.boostHazeBaseY).setSize(width + 256, 140);
     this.dangerVignette?.setPosition(-128, 0).setDisplaySize(width + 256, height);
-    const railY = Math.max(104, Math.min(196, height * 0.17));
+    const railY = this.isPortraitLayout ? Math.max(80 + responsive.safeAreaTop, Math.min(height * .24, riverY - height * .58)) : Math.max(104, Math.min(196, height * 0.17));
     this.slagRailY = railY;
     this.slagCableTile?.setPosition(-128, railY).setSize(width + 256, 24);
     const bucketScale = Phaser.Math.Clamp(this.worldScale * 0.9, 0.62, 1.05);
     this.oreBuckets.forEach((bucket) => bucket.sprite.setScale(bucketScale));
     this.ridgeFlash?.setPosition(width / 2, riverY - 220).setDisplaySize(width + 256, 220);
     this.waterlineReflection?.setDisplaySize(430 * this.worldScale, 48 * this.worldScale);
-    this.railTile?.setPosition(-128, 86).setSize(width + 256, 20);
-    this.hammer?.setPosition(this.rigX, LAYOUT.hammerY).setRotation(0).setScale(Math.min(1, width / 900));
-    this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], 116).setAlpha(this.keyHintsAlpha));
-    this.singleHint?.setPosition(width / 2, 206).setVisible(this.totalWelds === 0).setAlpha(.7);
-    this.crane?.setPosition(this.rigX, LAYOUT.craneY).setRotation(0);
+    this.railTile?.setPosition(-128, this.isPortraitLayout ? railY - 42 : 86).setSize(width + 256, 20);
+    const craneY = this.isPortraitLayout ? railY + 40 : LAYOUT.craneY;
+    this.craneBaseY = craneY;
+    this.hammer?.setPosition(this.rigX, craneY + 50).setRotation(0).setScale(Math.min(1, width / 900));
+    this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], this.isPortraitLayout ? craneY + 116 : 116).setAlpha(this.keyHintsAlpha));
+    this.singleHint?.setPosition(width / 2, this.isPortraitLayout ? Math.min(this.riverSurfaceY - 170, craneY + 150) : 244).setVisible(this.totalWelds === 0).setAlpha(.7);
+    this.crane?.setPosition(this.rigX, craneY).setRotation(0);
     this.portAheadBadge?.setPosition(width - 18, riverY - 44);
     if (this.gateVisual?.visible && this.gateX + this.gateHalfWidth() >= 0) { this.gateBuilt = false; this.drawGroundedGate(); }
     if (this.deliveryPort?.visible && this.harborX >= -this.harborHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) { this.portBuilt = false; this.spotlightBuilt = false; this.drawSmelterHarbor(); this.drawVolumetricHarvestSpotlight(); }
@@ -1832,6 +1878,17 @@ export class GameScene extends Phaser.Scene {
     const col = Phaser.Math.Clamp(Math.round((x - this.baseAnchorX) / spacing + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
     return this.baseAnchorX + cellCenterX(col) * this.worldScale;
   }
+  private snapAimStable(x: number): number {
+    const spacing = CELL_SIZE * this.worldScale;
+    const current = this.aimColumnFor(this.aimTargetX);
+    const next = Phaser.Math.Clamp(Math.round((x - this.baseAnchorX) / spacing + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
+    if (next === current) return this.baseAnchorX + cellCenterX(current) * this.worldScale;
+    const boundary = this.baseAnchorX + (cellCenterX(current) + Math.sign(next - current) * CELL_SIZE / 2) * this.worldScale;
+    const hysteresis = spacing * .08;
+    if (next > current && x < boundary + hysteresis) return this.baseAnchorX + cellCenterX(current) * this.worldScale;
+    if (next < current && x > boundary - hysteresis) return this.baseAnchorX + cellCenterX(current) * this.worldScale;
+    return this.baseAnchorX + cellCenterX(next) * this.worldScale;
+  }
   private aimColumnFor(aimX: number): number {
     return Phaser.Math.Clamp(Math.round((aimX - this.baseAnchorX) / (CELL_SIZE * this.worldScale) + (GRID_COLUMNS - 1) / 2), 0, GRID_COLUMNS - 1);
   }
@@ -1887,7 +1944,7 @@ export class GameScene extends Phaser.Scene {
     this.recountWelds();
     this.collectThermalOrb(landed.x, landed.y);
     const impactMomentum = PHYSICS.standardMass * Math.max(240, (this.viewportHeight - landed.y) / .25);
-    const sourceX = this.rigX, sourceY = LAYOUT.craneY + 108;
+    const sourceX = this.rigX, sourceY = this.craneBaseY + 108;
     const falling = this.add.image(sourceX, sourceY, this.blockTexture(color)).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10).setRotation(0);
     this.dropInProgress = true;
     this.score += RAW_CRATE_VALUE;
@@ -1937,7 +1994,7 @@ export class GameScene extends Phaser.Scene {
     this.hitStopTimer = setTimeout(() => { this.time.timeScale = 1; this.hitStopTimer = undefined; }, 65);
     this.tweens.killTweensOf(this.hammer);
     this.tweens.add({ targets: this.hammer, y: impactY, duration: 110, ease: 'Quad.In', onComplete: () => {
-      this.tweens.add({ targets: this.hammer, y: LAYOUT.hammerY, duration: 260, ease: 'Cubic.Out' });
+      this.tweens.add({ targets: this.hammer, y: this.craneBaseY + 50, duration: 260, ease: 'Cubic.Out' });
     } });
     this.sparkEmitter.explode(35, this.bargeX + cellCenterX(this.targetColumn()) * this.worldScale, this.bargeVisual.y - LAYOUT.bargeHeight / 2 * this.worldScale);
     const preLoad = hullLoadRatio(this.blocks, this.criticalMass());
@@ -2064,6 +2121,7 @@ export class GameScene extends Phaser.Scene {
   private finishRun(reason: FailureReason = 'stack'): void {
     if (this.gameOver) return;
     this.cancelPerkPicker();
+    this.aimPointerId = null;
     this.gameOver = true; this.sinking = true; this.currentFailure = reason;
     this.portAheadBadge?.setVisible(false);
     if (Math.abs(this.barge.angle) >= TIP_ANGLE) this.releaseDeckBlocks();
@@ -2334,7 +2392,7 @@ export class GameScene extends Phaser.Scene {
     if (ripple) { ripple.age = 0; ripple.sprite.setPosition(rippleX, this.riverSurfaceY - 8).setScale(.35).setAlpha(.9).setVisible(true); }
     this.lavaSplashEmitter.explode(heavy ? 9 : 5, rippleX, this.riverSurfaceY - 8);
     const flecks = tier >= 3 ? 4 : heavy ? 3 : 2;
-    this.sparkEmitter.explode(flecks, this.rigX, LAYOUT.craneY + 96);
+    this.sparkEmitter.explode(flecks, this.rigX, this.craneBaseY + 96);
   }
   private updateBoatSurge(dt: number, timeMs: number): void {
     const boostForward = this.speedBoost.envelope * BOAT_SURGE_LUNGE_PX;
@@ -3102,7 +3160,7 @@ export class GameScene extends Phaser.Scene {
     const deckSurfaceY = -LAYOUT.bargeHeight / 2 + 43;
     const ghostStackHeight = this.columnVisualHeight(targetCol);
     const ghostPosition = this.worldPosition(cellCenterX(targetCol), deckSurfaceY - ghostStackHeight - BLOCK_HEIGHT / 2);
-    this.crane.setPosition(this.rigX, LAYOUT.craneY).setRotation(0);
+    this.crane.setPosition(this.rigX, this.craneBaseY).setRotation(0);
     this.heldBlockSprite.setRotation(0);
     this.hammer.setPosition(this.rigX, this.hammer.y).setRotation(0);
     this.drawHammerPistons();
@@ -3134,7 +3192,7 @@ export class GameScene extends Phaser.Scene {
 
     // Keep aiming geometry cached until its snapped position or match state changes.
     const bracket = 15 * this.worldScale, bx = ghostPosition.x, by = ghostPosition.y;
-    const laneTop = LAYOUT.craneY + 134;
+    const laneTop = this.craneBaseY + 134;
     const wouldMatch = this.currentColor === GOLD_FLUX_COLOR ? this.blocks.length > 0 : dropWouldMatch(this.blocks, targetCol, COLORS.indexOf(this.currentColor as typeof COLORS[number]));
     const tutorialAim = !this.firstDeckBlock;
     const snappedX = Math.round(bx / 2) * 2, snappedY = Math.round(by / 2) * 2, snappedCraneX = Math.round(this.rigX / 2) * 2;

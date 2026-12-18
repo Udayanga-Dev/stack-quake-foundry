@@ -154,6 +154,18 @@ export const BOOST_SPEED_MULTIPLIER = 1.7;
 export const MAX_BOOST_MULTIPLIER = 2.0;
 export const HUD_HEIGHT = 76;
 export const AD_RAIL_HEIGHT = 48;
+export interface ResponsiveState { width: number; height: number; isPortrait: boolean; isCompactHud: boolean; isTouchDevice: boolean; safeAreaTop: number; safeAreaBottom: number; }
+let touchSeen = false;
+if (typeof window !== 'undefined') window.addEventListener('touchstart', () => { touchSeen = true; }, { once: true, passive: true });
+export function responsiveState(width: number, height: number): ResponsiveState {
+  const touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+  const rootStyle = typeof document !== 'undefined' ? getComputedStyle(document.documentElement) : undefined;
+  const readInset = (key: string): number => Number.parseFloat(rootStyle?.getPropertyValue(key) ?? '0') || 0;
+  return { width, height, isPortrait: height > width, isCompactHud: width < 720,
+    isTouchDevice: touchSeen || coarse || touchPoints > 0,
+    safeAreaTop: readInset('--safe-area-top'), safeAreaBottom: readInset('--safe-area-bottom') };
+}
 export const GOLD_FLUX_COLOR = '#FFC94A';
 export const WELD_TIERS = {
   forged: { min: 2, multiplier: 1, massScale: 0.6 },
