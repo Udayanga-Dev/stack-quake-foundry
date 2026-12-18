@@ -154,9 +154,17 @@ export const BOOST_SPEED_MULTIPLIER = 1.7;
 export const MAX_BOOST_MULTIPLIER = 2.0;
 export const HUD_HEIGHT = 76;
 export const AD_RAIL_HEIGHT = 48;
+export const COMPACT_HUD_HEIGHT = 112;
+export const SMASH_ZONE_HEIGHT = 108;
+export const PORTRAIT_BARGE_WIDTH_RATIO = 0.74;
+export const PORTRAIT_MAX_TILT_DEG = 18;
+export const PORTRAIT_BOAT_SURGE_SCALE = 0.5;
 export interface ResponsiveState { width: number; height: number; isPortrait: boolean; isCompactHud: boolean; isTouchDevice: boolean; safeAreaTop: number; safeAreaBottom: number; }
 let touchSeen = false;
-if (typeof window !== 'undefined') window.addEventListener('touchstart', () => { touchSeen = true; }, { once: true, passive: true });
+if (typeof window !== 'undefined') window.addEventListener('touchstart', () => {
+  touchSeen = true;
+  window.dispatchEvent(new Event('stackquake-touchchange'));
+}, { once: true, passive: true });
 export function responsiveState(width: number, height: number): ResponsiveState {
   const touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
   const coarse = typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
