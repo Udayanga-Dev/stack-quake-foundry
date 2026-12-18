@@ -157,8 +157,8 @@ export class GameScene extends Phaser.Scene {
   private cooldownScale = 1;
   private revived = false;
   private doubledScore = false;
-  private craneX = BARGE_CENTER_X + CELL_SIZE / 2;
-  private craneVelocity = 0;
+  private rigX = BARGE_CENTER_X + CELL_SIZE / 2;
+  private rigVelocity = 0;
   private aimX = BARGE_CENTER_X + CELL_SIZE / 2;
   private aimTargetX = BARGE_CENTER_X + CELL_SIZE / 2;
   private heldAimDirection = 0;
@@ -171,6 +171,7 @@ export class GameScene extends Phaser.Scene {
   private bargeVisual!: Phaser.GameObjects.Container;
   private crane!: Phaser.GameObjects.Container;
   private hammer!: Phaser.GameObjects.Container;
+  private hammerPistons!: Phaser.GameObjects.Graphics;
   private bargeHull!: Phaser.GameObjects.Image;
   private blockSprites: Phaser.GameObjects.Image[] = [];
   private ghostSprite!: Phaser.GameObjects.Image;
@@ -263,7 +264,7 @@ export class GameScene extends Phaser.Scene {
     this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.cruiseState.distanceMeters = 0; this.cruiseState.speed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.rescuePromptShown = false; this.nextPortAt = legDistance(1); this.legPortNumber = 1; this.bridgesSpawnedThisLeg = 0; this.activePortGrand = false; this.lastBridgeLeg = -1; this.gateX = -1000;
     this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false; this.portFlashIntensity = 0; this.activePopups = [];
     this.buoyancy = PHYSICS.buoyancy; this.centerPull = PHYSICS.centerPull; this.cooldownScale = 1;
-    this.revived = false; this.doubledScore = false; this.aimX = BARGE_CENTER_X + CELL_SIZE / 2; this.aimTargetX = this.aimX; this.craneX = this.aimX; this.craneVelocity = 0;
+    this.revived = false; this.doubledScore = false; this.aimX = BARGE_CENTER_X + CELL_SIZE / 2; this.aimTargetX = this.aimX; this.rigX = this.aimX; this.rigVelocity = 0;
     this.heldAimDirection = 0; this.keyRepeatClock = 0; this.bufferedDropUntil = 0;
     this.autoDropDuration = AUTO_DROP_START_SECONDS; this.autoDropRemaining = AUTO_DROP_START_SECONDS; this.loadVentClock = 0; this.currentFailure = 'stack';
     this.currentColor = COLORS[0]; this.colorBag = []; this.hasValidWeld = false; this.dropInProgress = false;
@@ -440,14 +441,15 @@ export class GameScene extends Phaser.Scene {
     this.hullDynamicGraphics = this.add.graphics();
     this.bowWakeRibbon.setVisible(false).setAlpha(0);
     this.bargeVisual.add([this.bargeHull, this.hullDynamicGraphics]);
-    this.crane = this.add.container(this.craneX, LAYOUT.craneY);
+    this.crane = this.add.container(this.rigX, LAYOUT.craneY);
     this.drawCrane();
     this.aimGraphics = this.add.graphics().setDepth(8);
     this.aimHint = this.add.text(0, 0, 'AIM & DROP', { fontFamily: UI_FONT, fontSize: '13px', color: '#E2E8F0', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 8, y: 4 } }).setOrigin(.5).setDepth(9).setVisible(false);
     this.matchText = this.add.text(0, 0, 'MATCH!', { fontFamily: UI_FONT, fontSize: '14px', color: '#FFFBEB', fontStyle: 'bold', backgroundColor: '#92400E', padding: { x: 8, y: 4 } }).setOrigin(.5).setDepth(10).setVisible(false);
     this.plasmaGraphics = this.add.graphics().setDepth(8).setBlendMode(Phaser.BlendModes.ADD);
-    this.hammer = this.add.container(this.bargeX, LAYOUT.hammerY).setDepth(8);
+    this.hammer = this.add.container(this.rigX, LAYOUT.hammerY).setDepth(8);
     this.hammer.add(this.add.image(0, 0, 'hammer-press').setDisplaySize(500, 74));
+    this.hammerPistons = this.add.graphics().setDepth(7.9);
     this.gateVisual = this.add.graphics().setPosition(-1000, 0).setDepth(5).setVisible(false);
     this.gateSignPlate = this.add.graphics().setDepth(5.2).setVisible(false);
     this.gateClearanceLabel = this.add.text(-1000, 0, '', { fontFamily: NUM_FONT, fontSize: '13px', color: '#D7DEE8', fontStyle: 'bold' }).setOrigin(.5).setDepth(5.3).setVisible(false);
@@ -1075,10 +1077,6 @@ export class GameScene extends Phaser.Scene {
       ctx.fillStyle = '#FFB800'; ctx.fillRect(110, 66, 460, 7);
       ctx.fillStyle = '#131B29';
       for (let x = 115; x < 565; x += 24) { ctx.beginPath(); ctx.moveTo(x, 73); ctx.lineTo(x + 12, 73); ctx.lineTo(x + 7, 66); ctx.closePath(); ctx.fill(); }
-      for (const x of [150, 530]) {
-        this.roundedPath(ctx, x - 8, 4, 16, 53, 5); const piston = ctx.createLinearGradient(x - 8, 0, x + 8, 0); piston.addColorStop(0, '#26354A'); piston.addColorStop(0.35, '#F4FAFF'); piston.addColorStop(0.65, '#8496AC'); piston.addColorStop(1, '#111927'); ctx.fillStyle = piston; ctx.fill();
-        ctx.fillStyle = '#64748B'; ctx.fillRect(x - 2, 9, 4, 42);
-      }
       for (const x of [128, 552]) { ctx.fillStyle = '#FF6B20'; ctx.beginPath(); ctx.arc(x, 52, 4, 0, Math.PI * 2); ctx.fill(); }
     });
     this.bakeCanvasTexture('hearth-glow', 960, 620, (ctx) => {
@@ -1548,7 +1546,7 @@ export class GameScene extends Phaser.Scene {
     this.baseAnchorX = narrow ? width * 0.5 : width * 0.38;
     this.bargeX = this.baseAnchorX + this.boatSurge.offset;
     this.worldScale = narrow ? Math.min(1, width / 650) : Math.min(1, height / 720);
-    this.aimX = this.baseAnchorX + cellCenterX(4) * this.worldScale; this.aimTargetX = this.aimX; this.craneX = this.aimX; this.craneVelocity = 0;
+    this.aimX = this.baseAnchorX + cellCenterX(4) * this.worldScale; this.aimTargetX = this.aimX; this.rigX = this.aimX; this.rigVelocity = 0;
     const riverY = Math.min(height - 118, Math.max(height * 0.76, 300));
     this.riverSurfaceY = riverY;
     const boatY = riverY - 24;
@@ -1577,10 +1575,10 @@ export class GameScene extends Phaser.Scene {
     this.ridgeFlash?.setPosition(width / 2, riverY - 220).setDisplaySize(width + 256, 220);
     this.waterlineReflection?.setDisplaySize(430 * this.worldScale, 48 * this.worldScale);
     this.railTile?.setPosition(-128, 86).setSize(width + 256, 20);
-    this.hammer?.setPosition(this.baseAnchorX, LAYOUT.hammerY).setRotation(0).setScale(Math.min(1, width / 900));
+    this.hammer?.setPosition(this.rigX, LAYOUT.hammerY).setRotation(0).setScale(Math.min(1, width / 900));
     this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], 116).setAlpha(this.keyHintsAlpha));
     this.singleHint?.setPosition(width / 2, 206).setVisible(this.totalWelds === 0).setAlpha(.7);
-    this.crane?.setPosition(this.craneX, LAYOUT.craneY).setRotation(0);
+    this.crane?.setPosition(this.rigX, LAYOUT.craneY).setRotation(0);
     this.portAheadBadge?.setPosition(width - 18, riverY - 44);
     if (this.gateVisual?.visible && this.gateX + this.gateHalfWidth() >= 0) { this.gateBuilt = false; this.drawGroundedGate(); }
     if (this.deliveryPort?.visible && this.harborX >= -this.harborHalfWidth() - ENVIRONMENT_OFFSCREEN_BUFFER) { this.portBuilt = false; this.spotlightBuilt = false; this.drawSmelterHarbor(); this.drawVolumetricHarvestSpotlight(); }
@@ -1631,6 +1629,20 @@ export class GameScene extends Phaser.Scene {
     this.heldBlockSprite = this.add.image(0, 108, this.blockTexture(this.currentColor)).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT);
     this.crane.add([this.heatGlow, this.heatTrack, this.heatFill, this.heldBlockSprite]);
     this.crane.setDepth(9);
+  }
+  private drawHammerPistons(): void {
+    if (!this.hammerPistons || !this.hammer) return;
+    this.hammerPistons.clear();
+    const scale = this.hammer.scaleX;
+    const top = 106;
+    const bottom = this.hammer.y - 13 * scale;
+    const height = Math.max(0, bottom - top);
+    const offsetX = 140 * scale;
+    for (const x of [this.rigX - offsetX, this.rigX + offsetX]) {
+      this.hammerPistons.fillStyle(0x26354a, 1).fillRoundedRect(x - 6 * scale, top, 12 * scale, height, 4 * scale);
+      this.hammerPistons.fillStyle(0x8496ac, 1).fillRect(x - 1.5 * scale, top + 3 * scale, 3 * scale, Math.max(0, height - 6 * scale));
+      this.hammerPistons.fillStyle(0xffb800, .9).fillRect(x - 7 * scale, top, 14 * scale, 2 * scale);
+    }
   }
   private loadHullProgress(): void {
     try {
@@ -1875,7 +1887,7 @@ export class GameScene extends Phaser.Scene {
     this.recountWelds();
     this.collectThermalOrb(landed.x, landed.y);
     const impactMomentum = PHYSICS.standardMass * Math.max(240, (this.viewportHeight - landed.y) / .25);
-    const sourceX = this.craneX, sourceY = LAYOUT.craneY + 108;
+    const sourceX = this.rigX, sourceY = LAYOUT.craneY + 108;
     const falling = this.add.image(sourceX, sourceY, this.blockTexture(color)).setDisplaySize(BLOCK_WIDTH * this.worldScale, BLOCK_HEIGHT * this.worldScale).setDepth(10).setRotation(0);
     this.dropInProgress = true;
     this.score += RAW_CRATE_VALUE;
@@ -2322,7 +2334,7 @@ export class GameScene extends Phaser.Scene {
     if (ripple) { ripple.age = 0; ripple.sprite.setPosition(rippleX, this.riverSurfaceY - 8).setScale(.35).setAlpha(.9).setVisible(true); }
     this.lavaSplashEmitter.explode(heavy ? 9 : 5, rippleX, this.riverSurfaceY - 8);
     const flecks = tier >= 3 ? 4 : heavy ? 3 : 2;
-    this.sparkEmitter.explode(flecks, this.craneX, LAYOUT.craneY + 96);
+    this.sparkEmitter.explode(flecks, this.rigX, LAYOUT.craneY + 96);
   }
   private updateBoatSurge(dt: number, timeMs: number): void {
     const boostForward = this.speedBoost.envelope * BOAT_SURGE_LUNGE_PX;
@@ -2831,12 +2843,12 @@ export class GameScene extends Phaser.Scene {
     this.nearCanyonTile.tilePositionX += this.cruiseSpeed * delta * .013 * .54;
     const targetX = this.craneAimTargetX();
     const omega = CRANE_SPRING_OMEGA;
-    const error = this.craneX - targetX;
-    const springStep = (this.craneVelocity + omega * error) * delta;
+    const error = this.rigX - targetX;
+    const springStep = (this.rigVelocity + omega * error) * delta;
     const decay = Math.exp(-omega * delta);
-    this.craneX = targetX + (error + springStep) * decay;
-    this.craneVelocity = (this.craneVelocity - omega * springStep) * decay;
-    this.aimX = this.craneX;
+    this.rigX = targetX + (error + springStep) * decay;
+    this.rigVelocity = (this.rigVelocity - omega * springStep) * decay;
+    this.aimX = this.rigX;
     if (this.heldAimDirection) {
       this.keyRepeatClock += delta * 1000;
       while (this.keyRepeatClock >= KEY_REPEAT_MS) { this.keyRepeatClock -= KEY_REPEAT_MS; this.stepAimColumn(this.heldAimDirection); }
@@ -3090,9 +3102,10 @@ export class GameScene extends Phaser.Scene {
     const deckSurfaceY = -LAYOUT.bargeHeight / 2 + 43;
     const ghostStackHeight = this.columnVisualHeight(targetCol);
     const ghostPosition = this.worldPosition(cellCenterX(targetCol), deckSurfaceY - ghostStackHeight - BLOCK_HEIGHT / 2);
-    this.crane.setPosition(this.craneX, LAYOUT.craneY).setRotation(0);
+    this.crane.setPosition(this.rigX, LAYOUT.craneY).setRotation(0);
     this.heldBlockSprite.setRotation(0);
-    this.hammer.setPosition(this.baseAnchorX, this.hammer.y).setRotation(0);
+    this.hammer.setPosition(this.rigX, this.hammer.y).setRotation(0);
+    this.drawHammerPistons();
     this.blockSprites.forEach((sprite, index) => sprite.setVisible(index < this.blocks.length - (this.dropInProgress ? 1 : 0)));
     this.renderRowHeights.fill(0);
     for (const block of this.blocks) {
@@ -3124,7 +3137,7 @@ export class GameScene extends Phaser.Scene {
     const laneTop = LAYOUT.craneY + 134;
     const wouldMatch = this.currentColor === GOLD_FLUX_COLOR ? this.blocks.length > 0 : dropWouldMatch(this.blocks, targetCol, COLORS.indexOf(this.currentColor as typeof COLORS[number]));
     const tutorialAim = !this.firstDeckBlock;
-    const snappedX = Math.round(bx / 2) * 2, snappedY = Math.round(by / 2) * 2, snappedCraneX = Math.round(this.craneX / 2) * 2;
+    const snappedX = Math.round(bx / 2) * 2, snappedY = Math.round(by / 2) * 2, snappedCraneX = Math.round(this.rigX / 2) * 2;
     const aimDirty = snappedX !== this.aimLastX || snappedY !== this.aimLastY || snappedCraneX !== this.aimLastCraneX || wouldMatch !== this.aimLastMatch || tutorialAim !== this.aimLastTutorial;
     if (aimDirty) {
     this.aimGraphics.clear();
@@ -3135,7 +3148,7 @@ export class GameScene extends Phaser.Scene {
     const gapLen = 6 * this.worldScale;
     const laserBottom = by - 14 * this.worldScale;
     for (let y = laneTop; y < laserBottom; y += dashLen + gapLen) {
-      this.aimGraphics.lineBetween(this.craneX, y, this.craneX, Math.min(y + dashLen, laserBottom));
+      this.aimGraphics.lineBetween(this.rigX, y, this.rigX, Math.min(y + dashLen, laserBottom));
     }
 
     if (tutorialAim) this.aimGraphics.lineStyle(2.5, 0x38BDF8, .75).strokeCircle(bx, by, 30 * this.worldScale);
