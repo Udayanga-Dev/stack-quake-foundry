@@ -108,9 +108,15 @@ export class UiScene extends Phaser.Scene {
   private perkStripTimerFill?: Phaser.GameObjects.Rectangle;
   private perkStripDuration = PERK_STRIP_SECONDS;
   private perkStripRemaining = 0;
+  private perkStripLastScale = -1;
   private lastNextTexture = '';
   private lastBarsKey = '';
   private lastCooldownKey = '';
+  private lastNumericHudAt = -Infinity;
+  private lastHudBoosting?: boolean;
+  private lastPortDiscreteKey = '';
+  private lastQuotaDiscreteKey = '';
+  private lastCooldownWeldReady?: boolean;
 
   private state: HudState = {
     score: 0, distance: 0, speed: 110, combo: 1, angle: 0, best: 0,
@@ -136,6 +142,12 @@ export class UiScene extends Phaser.Scene {
     this.perkStripTimerFill = undefined;
     this.perkStripChoices = [];
     this.perkStripRemaining = 0;
+    this.perkStripLastScale = -1;
+    this.lastNumericHudAt = -Infinity;
+    this.lastHudBoosting = undefined;
+    this.lastPortDiscreteKey = '';
+    this.lastQuotaDiscreteKey = '';
+    this.lastCooldownWeldReady = undefined;
 
     const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed'];
     oldEvents.forEach((event) => this.events.off(event));
@@ -364,7 +376,8 @@ export class UiScene extends Phaser.Scene {
     if (!this.perkStrip || !this.perkStripTimerFill || this.perkStripRemaining <= 0) return;
     if (this.scene.isPaused('GameScene')) return;
     this.perkStripRemaining = Math.max(0, this.perkStripRemaining - Math.min(deltaMs / 1000, 0.05));
-    this.perkStripTimerFill.setScale(Math.max(0, this.perkStripRemaining / this.perkStripDuration), 1);
+    const scale = Math.max(0, this.perkStripRemaining / this.perkStripDuration);
+    if (Math.abs(scale - this.perkStripLastScale) >= .002) { this.perkStripLastScale = scale; this.perkStripTimerFill.setScale(scale, 1); }
   }
 
   private setTextCached(target: Phaser.GameObjects.Text, value: string): void {
@@ -375,6 +388,8 @@ export class UiScene extends Phaser.Scene {
   }
   private updateHud(state: HudState): void {
     this.state = state;
+    const now = this.time.now;
+    const numericDue = now - this.lastNumericHudAt >= 100;
     this.setTextCached(this.scoreText, formatCommaPadded(state.score));
     this.setTextCached(this.bestText, formatCommaPadded(state.best));
     const streak = state.streak ?? 1;
@@ -396,7 +411,11 @@ export class UiScene extends Phaser.Scene {
     const remainingToPort = Math.max(0, state.nextPort - state.distance);
     const nearPort = state.started && (remainingToPort <= PORT_AHEAD_ALERT_METERS || progress >= 0.76);
     const portLabel = `PORT ${portNo}${state.grandSmelter ? ' ★GRAND' : ''} · ${portDistance}/${legTarget}m`;
-    this.setTextCached(this.portText, portLabel);
+    const portDiscreteKey = `${portNo}:${state.grandSmelter ? 1 : 0}:${legTarget}`;
+    if (numericDue || portDiscreteKey !== this.lastPortDiscreteKey) {
+      this.lastPortDiscreteKey = portDiscreteKey;
+      this.setTextCached(this.portText, portLabel);
+    }
     this.setColorCached(this.portText, nearPort ? '#7DF9FF' : state.grandSmelter ? '#FFE08A' : '#E2E8F0');
 
     if (nearPort !== this.portNearPulse) {
@@ -408,6 +427,11 @@ export class UiScene extends Phaser.Scene {
       }
     }
 
+    const boosting = state.boostRatio > 0.01;
+    const motionHudDue = numericDue || boosting !== this.lastHudBoosting;
+    if (motionHudDue) {
+    this.lastNumericHudAt = now;
+    this.lastHudBoosting = boosting;
     const load = Phaser.Math.Clamp(state.loadRatio, 0, 1);
     const loadColor = load >= 0.78 ? '#FB7185' : load >= 0.45 ? '#FBBF24' : '#E2E8F0';
     this.setTextCached(this.loadText, `LOAD ${Math.round(load * 100)}%`);
@@ -424,13 +448,13 @@ export class UiScene extends Phaser.Scene {
       if (this.dangerPulse) this.tweens.add({ targets: this.tiltText, alpha: 0.45, duration: 340, yoyo: true, repeat: -1 });
     }
 
-    const boosting = state.boostRatio > 0.01;
     if (boosting) {
       this.setTextCached(this.speedText, `BOOST ${state.boostMultiplier.toFixed(1)}x`);
       this.setColorCached(this.speedText, '#FFB800');
     } else {
       this.setTextCached(this.speedText, `${Math.round(state.speed)} KT`);
       this.setColorCached(this.speedText, '#E2E8F0');
+    }
     }
 
     if (this.lastMutedRendered !== state.muted || this.lastMusicMutedRendered !== state.musicMuted) {
@@ -441,13 +465,17 @@ export class UiScene extends Phaser.Scene {
 
     const quotaTarget = Phaser.Math.Clamp(state.quotaTarget ?? 3, 1, 5);
     const quotaPips = Phaser.Math.Clamp(state.quotaPips ?? 0, 0, quotaTarget);
+    const quotaDiscreteKey = `${quotaPips}:${quotaTarget}:${nearPort ? 1 : 0}`;
     const barsKey = `${Math.round(progress * 200)}:${nearPort ? 1 : 0}:${quotaPips}:${quotaTarget}:${Math.round((state.boostRatio ?? 0) * 20)}`;
-    if (barsKey !== this.lastBarsKey) {
+    if ((numericDue || quotaDiscreteKey !== this.lastQuotaDiscreteKey) && barsKey !== this.lastBarsKey) {
       this.lastBarsKey = barsKey;
+      this.lastQuotaDiscreteKey = quotaDiscreteKey;
       this.drawPortAndTelemetryBars(nearPort);
     }
     this.updateButton();
-    this.updateCooldown();
+    const weldReadyNow = state.hasValidWeld && state.weldCount >= 2;
+    if (this.lastCooldownWeldReady !== weldReadyNow) { this.lastCooldownWeldReady = weldReadyNow; this.updateCooldown(); }
+    else if (motionHudDue) this.updateCooldown();
   }
 
   private drawPortAndTelemetryBars(nearPort = false): void {
@@ -737,6 +765,7 @@ export class UiScene extends Phaser.Scene {
     this.perkStripChoices = choices.slice(0, 2);
     this.perkStripDuration = PERK_STRIP_SECONDS;
     this.perkStripRemaining = PERK_STRIP_SECONDS;
+    this.perkStripLastScale = this.perkStripRemaining / this.perkStripDuration;
     this.buildPerkStrip(this.perkStripChoices, this.perkStripRemaining, true);
   }
 
@@ -816,6 +845,7 @@ export class UiScene extends Phaser.Scene {
     this.perkStripTimerFill = undefined;
     this.perkStripChoices = [];
     this.perkStripRemaining = 0;
+    this.perkStripLastScale = -1;
     if (!strip) return;
     this.tweens.killTweensOf(strip);
     this.tweens.add({
