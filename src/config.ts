@@ -110,7 +110,7 @@ export const AUDIO = {
   ambientBaseHz: 150, ambientSpeedHz: 260, ambientBoostHz: 420, ambientMaxHz: 900,
   ambientHumHz: 52, ambientRumbleGain: 0.045, ambientHumGain: 0.014,
   whooshStartHz: 380, whooshPeakHz: 940, whooshEndHz: 260, whooshDuration: 0.62,
-  reverbSeconds: 0.55, reverbWet: 0.18,
+  reverbSeconds: 0.3, reverbWet: 0.18,
   sectorBpm: [96, 108, 122] as const,
   musicDuckDb: 5, musicPauseCutoffHz: 280,
   warningIntervalSeconds: 1.45,

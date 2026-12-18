@@ -129,6 +129,14 @@ export class AudioSynth {
   private musicDelay?: MusicDelayNetwork;
   private ambient?: AmbientBed;
   private noiseBuffer?: AudioBuffer;
+  private activeSfxVoices = 0;
+  private readonly maxSfxVoices = 28;
+  private lastMotionAutomationTime = -Infinity;
+  private appliedMotion: MotionState = { speedNorm: -10, boostActive: false, dangerLevel: -10, sectorIndex: -1, combo: -1 };
+  private lastMoveAt = -Infinity;
+  private lastLandAt = -Infinity;
+  private lastSizzleAt = -Infinity;
+  private currentTimeMs(): number { return typeof performance !== 'undefined' ? performance.now() : Date.now(); }
   private schedulerId?: number;
   private nextNoteTime = 0;
   private stepIndex = 0;
@@ -143,12 +151,6 @@ export class AudioSynth {
       if (globalThis.localStorage?.getItem(STORAGE_SFX_MUTED_KEY) === '1') this.muted = true;
       if (globalThis.localStorage?.getItem(STORAGE_MUSIC_MUTED_KEY) === '1') this.musicMuted = true;
     } catch { /* storage may be unavailable */ }
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) void this.suspend();
-        else void this.resume();
-      });
-    }
   }
 
   public get isMuted(): boolean { return this.muted; }
@@ -158,12 +160,14 @@ export class AudioSynth {
     this.muted = muted;
     this.persistFlag(STORAGE_SFX_MUTED_KEY, muted);
     this.applyMasterGain();
+    if (muted) this.stopScheduler(); else this.startSchedulerIfAllowed();
   }
   public toggleMuted(): boolean { this.setMuted(!this.muted); return this.muted; }
   public setMusicMuted(muted: boolean): void {
     this.musicMuted = muted;
     this.persistFlag(STORAGE_MUSIC_MUTED_KEY, muted);
     this.applyMusicGain(0.03);
+    if (muted) this.stopScheduler(); else this.startSchedulerIfAllowed();
   }
   public toggleMusicMuted(): boolean { this.setMusicMuted(!this.musicMuted); return this.musicMuted; }
 
@@ -172,28 +176,31 @@ export class AudioSynth {
     if (this.context?.state === 'running') await this.context.suspend();
   }
   public async resume(): Promise<void> {
-    if (this.context?.state === 'suspended' && !document.hidden) {
+    if (this.context?.state === 'suspended' && (typeof document === 'undefined' || !document.hidden)) {
       await this.context.resume();
-      this.startScheduler();
+      this.startSchedulerIfAllowed();
     }
   }
   public async withAd<T>(play: () => Promise<T>): Promise<T> {
-    this.adMuted = true; this.applyMasterGain();
-    try { return await play(); } finally { this.adMuted = false; this.applyMasterGain(); }
+    this.adMuted = true; this.stopScheduler(); this.applyMasterGain();
+    try { return await play(); } finally { this.adMuted = false; this.applyMasterGain(); this.startSchedulerIfAllowed(); }
   }
   public unlock(): void {
     if (typeof AudioContext === 'undefined') return;
     if (!this.context) {
-      this.context = new AudioContext();
+      try { this.context = new AudioContext({ latencyHint: 'playback' }); }
+      catch { try { this.context = new AudioContext(); } catch { return; } }
       this.createGraph();
       this.createAmbientBed();
       this.createMusicDrone();
     }
-    if (this.context.state === 'suspended' && !document.hidden) void this.context.resume();
+    if (this.context.state === 'suspended' && (typeof document === 'undefined' || !document.hidden)) {
+      void this.context.resume().then(() => this.startSchedulerIfAllowed());
+    }
     this.applyMasterGain();
     this.applyMusicGain(0.03);
     this.applyMotionState();
-    this.startScheduler();
+    this.startSchedulerIfAllowed();
   }
 
   private persistFlag(key: string, value: boolean): void {
@@ -201,14 +208,17 @@ export class AudioSynth {
   }
   private applyMasterGain(): void {
     if (!this.context || !this.masterGainNode) return;
-    this.masterGainNode.gain.setTargetAtTime(this.muted || this.adMuted ? 0 : 0.82, this.context.currentTime, 0.04);
+    this.scheduleTarget(this.masterGainNode.gain, this.muted || this.adMuted ? 0 : 0.82, this.context.currentTime, 0.04);
+  }
+  private scheduleTarget(param: AudioParam, value: number, now: number, timeConstant: number): void {
+    param.cancelScheduledValues(now);
+    param.setTargetAtTime(value, now, timeConstant);
   }
   private musicBaseGain(): number { return this.musicMuted ? 0 : MIX_LEVELS.music; }
   private applyMusicGain(timeConstant = 0.04): void {
     if (!this.context || !this.musicGain) return;
     const now = this.context.currentTime;
-    this.musicGain.gain.cancelScheduledValues(now);
-    this.musicGain.gain.setTargetAtTime(this.musicBaseGain(), now, timeConstant);
+    this.scheduleTarget(this.musicGain.gain, this.musicBaseGain(), now, timeConstant);
   }
   public duckMusic(strength: number = AUDIO.musicDuckDb, releaseSec = 0.4): void {
     if (!this.context || !this.musicGain) return;
@@ -224,6 +234,7 @@ export class AudioSynth {
   public setMusicPaused(paused: boolean): void {
     this.musicPaused = paused;
     this.applyMusicLowpass();
+    if (paused) this.stopScheduler(); else this.startSchedulerIfAllowed();
   }
   private applyMusicLowpass(): void {
     if (!this.context || !this.musicLowpass) return;
@@ -232,7 +243,7 @@ export class AudioSynth {
     const cutoff = this.musicPaused
       ? AUDIO.musicPauseCutoffHz
       : 7600 + this.motion.speedNorm * 1200 + (this.motion.boostActive ? 1800 : 0) + zoneShift;
-    this.musicLowpass.frequency.setTargetAtTime(cutoff, now, this.musicPaused ? 0.24 : 0.34);
+    this.scheduleTarget(this.musicLowpass.frequency, cutoff, now, this.musicPaused ? 0.24 : 0.34);
   }
   public setMotionState(state: Partial<MotionState>): void {
     if (state.speedNorm !== undefined) this.motion.speedNorm = clamp(state.speedNorm, 0, 1.4);
@@ -245,31 +256,39 @@ export class AudioSynth {
   public updateAmbient(speedRatio: number, boost: number): void {
     this.setMotionState({ speedNorm: speedRatio, boostActive: boost > 0.02 });
   }
-  private applyMotionState(): void {
+  private applyMotionState(force = false): void {
     if (!this.context) return;
     const now = this.context.currentTime;
     const m = this.motion;
+    const changed = Math.abs(m.speedNorm - this.appliedMotion.speedNorm) >= 0.025
+      || Math.abs(m.dangerLevel - this.appliedMotion.dangerLevel) >= 0.04
+      || m.boostActive !== this.appliedMotion.boostActive
+      || m.sectorIndex !== this.appliedMotion.sectorIndex
+      || m.combo !== this.appliedMotion.combo;
+    if (!force && (!changed || now - this.lastMotionAutomationTime < 0.1)) return;
+    this.lastMotionAutomationTime = now;
+    this.appliedMotion = { ...m };
     if (this.ambient) {
       const cutoff = clamp(
         AUDIO.ambientBaseHz + m.speedNorm * AUDIO.ambientSpeedHz * 0.55 + (m.boostActive ? AUDIO.ambientBoostHz * 0.35 : 0) + m.dangerLevel * 40,
         70,
         Math.min(AUDIO.ambientMaxHz, 380),
       );
-      this.ambient.filter.frequency.setTargetAtTime(cutoff, now, 0.28);
-      this.ambient.pinkFilter.frequency.setTargetAtTime(Math.min(380, cutoff * 1.3 + 80), now, 0.36);
-      this.ambient.master.gain.setTargetAtTime(0.82 + m.speedNorm * 0.1 + (m.boostActive ? 0.12 : 0) + m.dangerLevel * 0.05, now, 0.35);
-      this.ambient.pinkGain.gain.setTargetAtTime(0.022 + m.speedNorm * 0.014 + (m.boostActive ? 0.018 : 0), now, 0.35);
+      this.scheduleTarget(this.ambient.filter.frequency, cutoff, now, 0.28);
+      this.scheduleTarget(this.ambient.pinkFilter.frequency, Math.min(380, cutoff * 1.3 + 80), now, 0.36);
+      this.scheduleTarget(this.ambient.master.gain, 0.82 + m.speedNorm * 0.1 + (m.boostActive ? 0.12 : 0) + m.dangerLevel * 0.05, now, 0.35);
+      this.scheduleTarget(this.ambient.pinkGain.gain, 0.022 + m.speedNorm * 0.014 + (m.boostActive ? 0.018 : 0), now, 0.35);
     }
     if (this.musicLayers) {
       const driveActive = m.boostActive || m.combo >= 2;
       const drive = driveActive ? 0.95 : m.sectorIndex >= 2 ? 0.72 : 0.6;
       const pad = driveActive ? 0.78 : 0.5;
       const tension = m.dangerLevel > 0.7 ? clamp((m.dangerLevel - 0.7) / 0.3, 0, 1) * 0.85 : 0;
-      this.musicLayers.drums.gain.setTargetAtTime(0.94 + (m.boostActive ? 0.05 : 0), now, 0.22);
-      this.musicLayers.bass.gain.setTargetAtTime(0.9 + (m.boostActive ? 0.1 : 0), now, 0.24);
-      this.musicLayers.drive.gain.setTargetAtTime(drive, now, 0.35);
-      this.musicLayers.pad.gain.setTargetAtTime(pad, now, 0.5);
-      this.musicLayers.tension.gain.setTargetAtTime(tension, now, 0.8);
+      this.scheduleTarget(this.musicLayers.drums.gain, 0.94 + (m.boostActive ? 0.05 : 0), now, 0.22);
+      this.scheduleTarget(this.musicLayers.bass.gain, 0.9 + (m.boostActive ? 0.1 : 0), now, 0.24);
+      this.scheduleTarget(this.musicLayers.drive.gain, drive, now, 0.35);
+      this.scheduleTarget(this.musicLayers.pad.gain, pad, now, 0.5);
+      this.scheduleTarget(this.musicLayers.tension.gain, tension, now, 0.8);
     }
     if (!this.musicPaused) this.applyMusicLowpass();
   }
@@ -282,7 +301,7 @@ export class AudioSynth {
     this.masterGainNode.connect(ctx.destination);
 
     const shaper = ctx.createWaveShaper();
-    const curve = new Float32Array(2048);
+    const curve = new Float32Array(256);
     const k = 1.25;
     for (let i = 0; i < curve.length; i += 1) {
       const x = (i / (curve.length - 1)) * 2 - 1;
@@ -368,7 +387,7 @@ export class AudioSynth {
     return { input, delayA, delayB, fbA, fbB, wet };
   }
   private createImpulseResponse(ctx: AudioContext): AudioBuffer {
-    const seconds = AUDIO.reverbSeconds;
+    const seconds = clamp(AUDIO.reverbSeconds, 0.28, 0.32);
     const length = Math.max(1, Math.floor(ctx.sampleRate * seconds));
     const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
     const reflectionSeconds = [0.011, 0.019, 0.029, 0.043, 0.061];
@@ -461,7 +480,7 @@ export class AudioSynth {
   }
 
   private ready(): boolean {
-    return Boolean(this.context && this.sfxGain && !this.muted);
+    return Boolean(this.context && this.sfxGain && !this.muted && !this.adMuted);
   }
   private envelope(param: AudioParam, when: number, attack: number, peak: number, duration: number, sustain = false, release?: number): void {
     const end = when + Math.max(0.02, duration);
@@ -476,20 +495,31 @@ export class AudioSynth {
     }
     param.exponentialRampToValueAtTime(MIN_GAIN, end);
   }
-  private connectVoice(output: AudioNode, when: number, duration: number, options: { bus?: VoiceBus; wet?: number; delay?: number; pan?: number; panTo?: number } = {}): void {
+  private connectVoice(
+    output: AudioNode,
+    when: number,
+    duration: number,
+    options: { bus?: VoiceBus; wet?: number; delay?: number; pan?: number; panTo?: number } = {},
+    sources: AudioScheduledSourceNode[] = [],
+    extraNodes: AudioNode[] = [],
+  ): boolean {
     const ctx = this.context;
-    if (!ctx) return;
+    if (!ctx) return false;
+    const bus = options.bus ?? 'sfx';
+    if (bus === 'sfx' && this.activeSfxVoices >= this.maxSfxVoices) return false;
+    if (bus === 'sfx') this.activeSfxVoices += 1;
     const panner = ctx.createStereoPanner();
     const pan = clamp(options.pan ?? 0, -1, 1);
     panner.pan.setValueAtTime(pan, when);
     if (options.panTo !== undefined) panner.pan.linearRampToValueAtTime(clamp(options.panTo, -1, 1), when + Math.max(0.02, duration));
     output.connect(panner);
-    const bus = options.bus ?? 'sfx';
+    const cleanupNodes: AudioNode[] = [output, panner, ...extraNodes];
     if (bus === 'sfx') {
       panner.connect(this.sfxGain!);
       if ((options.wet ?? 0) > 0.001 && this.convolver) {
         const send = ctx.createGain(); send.gain.value = options.wet ?? 0;
         panner.connect(send); send.connect(this.convolver);
+        cleanupNodes.push(send);
       }
     } else {
       const layer = this.musicLayers?.[bus];
@@ -497,8 +527,22 @@ export class AudioSynth {
       if ((options.delay ?? 0) > 0.001 && this.musicDelay) {
         const send = ctx.createGain(); send.gain.value = options.delay ?? 0;
         panner.connect(send); send.connect(this.musicDelay.input);
+        cleanupNodes.push(send);
       }
     }
+    let cleaned = false;
+    const cleanup = (): void => {
+      if (cleaned) return;
+      cleaned = true;
+      if (bus === 'sfx') this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+      for (const node of cleanupNodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
+      for (const source of sources) { try { source.disconnect(); } catch { /* already disconnected */ } }
+    };
+    for (const source of sources) source.onended = cleanup;
+    return true;
+  }
+  private disconnectNodes(nodes: AudioNode[]): void {
+    for (const node of nodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
   }
   private tone(when: number, type: OscillatorType, startHz: number, endHz: number, duration: number, peak: number, options: VoiceOptions = {}): void {
     const ctx = this.context;
@@ -520,14 +564,19 @@ export class AudioSynth {
     const gain = ctx.createGain();
     this.envelope(gain.gain, when, options.attack ?? 0.005, peak, duration, options.sustain, options.release);
     tail.connect(gain);
-    osc.start(when); osc.stop(when + duration + 0.04);
+    const voiceSources: AudioScheduledSourceNode[] = [osc];
+    const voiceNodes: AudioNode[] = [];
     if (options.vibratoHz && options.vibratoCents) {
       const lfo = ctx.createOscillator(); lfo.frequency.value = options.vibratoHz;
       const lfoGain = ctx.createGain(); lfoGain.gain.value = options.vibratoCents;
       lfo.connect(lfoGain); lfoGain.connect(osc.detune);
-      lfo.start(when); lfo.stop(when + duration + 0.04);
+      voiceSources.push(lfo); voiceNodes.push(lfoGain);
     }
-    this.connectVoice(gain, when, duration, options);
+    if (!this.connectVoice(gain, when, duration, options, voiceSources, [tail, gain, ...voiceNodes])) {
+      this.disconnectNodes([...voiceSources, ...voiceNodes, tail, gain]); return;
+    }
+    osc.start(when); osc.stop(when + duration + 0.04);
+    if (voiceSources.length > 1) { voiceSources[1].start(when); voiceSources[1].stop(when + duration + 0.04); }
   }
   private noiseBurst(when: number, duration: number, peak: number, options: NoiseOptions = {}): void {
     const ctx = this.context;
@@ -542,14 +591,13 @@ export class AudioSynth {
     const gain = ctx.createGain();
     this.envelope(gain.gain, when, options.attack ?? 0.004, peak, duration, options.sustain, options.release);
     source.connect(filter).connect(gain);
-    source.start(when, Math.random() * 1.25);
-    source.stop(when + duration + 0.04);
-    this.connectVoice(gain, when, duration, {
+    if (!this.connectVoice(gain, when, duration, {
       bus: options.bus,
-      wet: Math.min(options.wet ?? 0, 0.06),
       pan: options.pan,
       panTo: options.panTo,
-    });
+    }, [source], [filter, gain])) { this.disconnectNodes([source, filter, gain]); return; }
+    source.start(when, Math.random() * 1.25);
+    source.stop(when + duration + 0.04);
   }
   private fmRing(when: number, baseHz: number, duration: number, peak: number, options: MetalOptions = {}): void {
     const ctx = this.context;
@@ -570,9 +618,11 @@ export class AudioSynth {
     const gain = ctx.createGain();
     this.envelope(gain.gain, when, options.attack ?? 0.002, peak, duration, options.sustain, options.release);
     carrier.connect(gain);
+    if (!this.connectVoice(gain, when, duration, options, [carrier, modulator], [modGain, gain])) {
+      this.disconnectNodes([carrier, modulator, modGain, gain]); return;
+    }
     carrier.start(when); carrier.stop(when + duration + 0.04);
     modulator.start(when); modulator.stop(when + duration + 0.04);
-    this.connectVoice(gain, when, duration, options);
   }
   private anvilRing(when: number, baseHz: number, duration: number, peak: number, options: MetalOptions = {}): void {
     const wet = options.wet ?? 0.45;
@@ -594,6 +644,9 @@ export class AudioSynth {
 
   public playMove(colNorm: number): void {
     if (!this.ready()) return;
+    const nowMs = this.currentTimeMs();
+    if (nowMs - this.lastMoveAt < 45) return;
+    this.lastMoveAt = nowMs;
     const when = this.context!.currentTime + 0.001;
     const pan = clamp(colNorm, -1, 1) * 0.72;
     this.noiseBurst(when, 0.028, 0.036, { filterType: 'bandpass', startHz: 3300 + pan * 280, endHz: 4300, q: 1.5, attack: 0.001, pan });
@@ -611,6 +664,9 @@ export class AudioSynth {
   }
   public playLand(dangerRatio = 0, stackHeightRatio = 0): void {
     if (!this.ready()) return;
+    const nowMs = this.currentTimeMs();
+    if (nowMs - this.lastLandAt < 55) return;
+    this.lastLandAt = nowMs;
     const danger = clamp(dangerRatio, 0, 1), stack = clamp(stackHeightRatio, 0, 1);
     const pitch = 1 - stack * 0.12 - danger * 0.08;
     const when = this.context!.currentTime + 0.001;
@@ -692,7 +748,7 @@ export class AudioSynth {
 
   public playBridgeWhoosh(): void {
     if (!this.ready()) return;
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const nowMs = this.currentTimeMs();
     if (nowMs - this.lastWhooshAt < 900) return;
     this.lastWhooshAt = nowMs;
     const when = this.context!.currentTime + 0.01;
@@ -780,8 +836,8 @@ export class AudioSynth {
   }
   public playWarning(severity = 0.5): void {
     if (!this.ready()) return;
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (nowMs - this.lastWarningAt < AUDIO.warningIntervalSeconds * 1000) return;
+    const nowMs = this.currentTimeMs();
+    if (nowMs - this.lastWarningAt < Math.max(650, AUDIO.warningIntervalSeconds * 1000)) return;
     this.lastWarningAt = nowMs;
     const s = clamp(severity, 0, 1);
     const when = this.context!.currentTime + 0.005;
@@ -812,6 +868,9 @@ export class AudioSynth {
   }
   public sizzle(): void {
     if (!this.ready()) return;
+    const nowMs = this.currentTimeMs();
+    if (nowMs - this.lastSizzleAt < 180) return;
+    this.lastSizzleAt = nowMs;
     const when = this.context!.currentTime + 0.001;
     this.noiseBurst(when, 0.16, 0.012, { filterType: 'bandpass', startHz: 520, endHz: 220, q: 0.85, attack: 0.015 });
     this.tone(when, 'triangle', 190, 62, 0.16, 0.018, { attack: 0.01 });
@@ -842,6 +901,10 @@ export class AudioSynth {
     this.updateMusicDelayTime(this.musicSector);
     this.schedulerId = window.setInterval(() => this.schedulerTick(), 25);
   }
+  private startSchedulerIfAllowed(): void {
+    if (!this.context || this.context.state !== 'running' || this.muted || this.musicMuted || this.musicPaused || this.adMuted || (typeof document !== 'undefined' && document.hidden)) return;
+    this.startScheduler();
+  }
   private stopScheduler(): void {
     if (this.schedulerId === undefined) return;
     window.clearInterval(this.schedulerId);
@@ -857,9 +920,12 @@ export class AudioSynth {
   }
   private schedulerTick(): void {
     const ctx = this.context;
-    if (!ctx || ctx.state !== 'running') return;
-    const horizon = ctx.currentTime + 0.14;
-    if (this.nextNoteTime < ctx.currentTime - 0.25) this.nextNoteTime = ctx.currentTime + 0.05;
+    if (!ctx || ctx.state !== 'running' || this.muted || this.musicMuted || this.musicPaused || this.adMuted || (typeof document !== 'undefined' && document.hidden)) {
+      this.stopScheduler();
+      return;
+    }
+    const horizon = ctx.currentTime + 0.12;
+    if (this.nextNoteTime < ctx.currentTime - 0.12) this.nextNoteTime = ctx.currentTime + 0.04;
     let guard = 0;
     while (this.nextNoteTime < horizon && guard < 10) {
       const step = this.stepIndex;
