@@ -3,7 +3,7 @@ import { SMASH_ZONE_HEIGHT } from './config';
 import { audio } from './audio';
 import { AD_RAIL_HEIGHT, COMPACT_HUD_HEIGHT, COMPACT_HUD_UI_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PERK_STRIP_SECONDS, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance, responsiveState } from './config';
 import { hasExternalBannerAd } from './portal';
-import type { FailureReason } from './gameScene';
+import type { FailureReason, GameScene } from './gameScene';
 
 export interface HudState {
   score: number;
@@ -336,13 +336,13 @@ export class UiScene extends Phaser.Scene {
       this.sectorText?.setPosition(12, top + 53).setOrigin(0, .5).setFontSize(9).setVisible(true);
       this.scrapText?.setVisible(false);
       const nextX = 33;
-      this.nextCaption?.setPosition(nextX, top + 79).setVisible(true);
-      this.nextFrame?.setPosition(nextX, top + 101).setSize(32, 26);
-      this.nextPreview?.setPosition(nextX, top + 101).setDisplaySize(28, 24);
+      this.nextCaption?.setPosition(nextX, top + 83).setVisible(true);
+      this.nextFrame?.setPosition(nextX, top + 105).setSize(32, 26);
+      this.nextPreview?.setPosition(nextX, top + 105).setDisplaySize(28, 24);
       const barLeft = 64;
       const barRight = width - 12;
       const centerX = (barLeft + barRight) / 2;
-      this.portText?.setPosition(barLeft, top + 70).setFontSize(width < 380 ? 10 : 11).setOrigin(0, .5);
+      this.portText?.setPosition(barLeft, top + 74).setFontSize(width < 380 ? 10 : 11).setOrigin(0, .5);
       this.loadText?.setPosition(barLeft, top + 101).setFontSize(9).setOrigin(0, .5);
       this.tiltText?.setPosition(centerX, top + 101).setFontSize(9).setOrigin(.5, .5);
       this.speedText?.setPosition(barRight, top + 101).setFontSize(9).setOrigin(1, .5);
@@ -482,9 +482,10 @@ export class UiScene extends Phaser.Scene {
   public update(_time: number, deltaMs: number): void {
     if (!this.perkStrip || !this.perkStripTimerFill || this.perkStripRemaining <= 0) return;
     if (this.scene.isPaused('GameScene')) return;
-    this.perkStripRemaining = Math.max(0, this.perkStripRemaining - Math.min(deltaMs / 1000, 0.05));
+    this.perkStripRemaining = Math.max(0, this.perkStripRemaining - Math.min(deltaMs / 1000, 0.033));
     const scale = Math.max(0, this.perkStripRemaining / this.perkStripDuration);
-    if (Math.abs(scale - this.perkStripLastScale) >= .002) { this.perkStripLastScale = scale; this.perkStripTimerFill.setScale(scale, 1); }
+    this.perkStripLastScale = scale;
+    this.perkStripTimerFill.setScale(scale, 1);
   }
 
   private setTextCached(target: Phaser.GameObjects.Text, value: string): void {
@@ -645,20 +646,25 @@ export class UiScene extends Phaser.Scene {
     const showKeys = !this.touchDevice && !this.compactHud;
     this.smashLabel
       .setText(weldReady ? `WELD x${this.state.weldCount}${showKeys ? '  [SPACE]' : ''}` : `SMASH${showKeys ? '  [SPACE]' : ''}`)
-      .setColor(weldReady ? '#FFF7D6' : '#F8FAFC')
+      .setColor(weldReady ? '#0E131B' : '#F8FAFC')
       .setFontSize(weldReady ? 15 : 14);
 
     this.smashFrame.clear();
     // Outer forged-steel bevel
     const halfW = this.smashW / 2, halfH = this.smashH / 2;
-    this.smashFrame.fillStyle(weldReady ? 0x2F2412 : 0x182232, 1).fillRoundedRect(-halfW, -halfH, this.smashW, this.smashH, 7);
-    this.smashFrame.lineStyle(1.5, weldReady ? 0xFCD34D : 0x475569, 0.95).strokeRoundedRect(-halfW, -halfH, this.smashW, this.smashH, 7);
+    if (weldReady) {
+      this.smashFrame.fillStyle(0xF5B014, .12).fillRoundedRect(-halfW - 2, -halfH - 2, this.smashW + 4, this.smashH + 4, 9);
+      this.smashFrame.fillGradientStyle(0xF5B014, 0xF5B014, 0xE59A0F, 0xE59A0F, 1).fillRoundedRect(-halfW, -halfH, this.smashW, this.smashH, 7);
+    } else {
+      this.smashFrame.fillStyle(0x182232, 1).fillRoundedRect(-halfW, -halfH, this.smashW, this.smashH, 7);
+    }
+    this.smashFrame.lineStyle(1.5, weldReady ? 0xFFE08A : 0x475569, .95).strokeRoundedRect(-halfW, -halfH, this.smashW, this.smashH, 7);
     // Top specular bevel line + bottom shadow bevel
-    this.smashFrame.lineStyle(1.5, weldReady ? 0xFEF08A : 0x94A3B8, 0.45).lineBetween(-halfW + 8, -halfH + 2, halfW - 8, -halfH + 2);
+    this.smashFrame.lineStyle(1.5, weldReady ? 0xFFF2B8 : 0x94A3B8, weldReady ? .9 : .45).lineBetween(-halfW + 8, -halfH + 2, halfW - 8, -halfH + 2);
     this.smashFrame.lineStyle(2, 0x090D16, 0.85).lineBetween(-halfW + 8, halfH - 2, halfW - 8, halfH - 2);
     // Left/right forged corner rivets
     for (const rx of [-halfW + 12, halfW - 12]) {
-      this.smashFrame.fillStyle(0x64748B, 1).fillCircle(rx, -10, 2).fillCircle(rx, 10, 2);
+      this.smashFrame.fillStyle(weldReady ? 0x8F5B06 : 0x64748B, 1).fillCircle(rx, -10, 2).fillCircle(rx, 10, 2);
     }
 
     this.tweens.killTweensOf(this.smashButton);
@@ -669,10 +675,10 @@ export class UiScene extends Phaser.Scene {
     const needsReveal = this.smashButton.alpha < .02;
     if (needsReveal) {
       this.tweens.add({ targets: this.smashButton, alpha: 1, duration: 170, ease: 'Cubic.Out', onComplete: () => {
-        if (weldReady && !this.overlayMode) this.tweens.add({ targets: this.smashButton, alpha: .84, duration: 420, yoyo: true, repeat: -1 });
+        if (weldReady && !this.overlayMode) this.tweens.add({ targets: this.smashButton, alpha: .96, duration: 680, yoyo: true, repeat: -1 });
       } });
     } else if (weldReady) {
-      this.tweens.add({ targets: this.smashButton, alpha: 0.84, duration: 420, yoyo: true, repeat: -1 });
+      this.tweens.add({ targets: this.smashButton, alpha: 0.96, duration: 680, yoyo: true, repeat: -1 });
     } else {
       this.smashButton.setAlpha(1);
     }
@@ -960,10 +966,14 @@ export class UiScene extends Phaser.Scene {
     const compact = this.compactHud || this.width < 520;
     const touchLayout = compact || this.touchDevice;
     const startX = compact ? 8 : 14;
-    const targetY = this.compactHud ? COMPACT_HUD_UI_HEIGHT + this.safeTop + 6 : HUD_HEIGHT + 8;
+    const game = this.scene.get('GameScene') as GameScene;
+    const pillH = touchLayout ? 48 : 36;
+    const totalStripH = pillH + 7 + 1.5;
+    const targetY = this.height > this.width
+      ? Math.max(this.topHudBottomY + 4, game.craneRailY - 15 - totalStripH)
+      : this.topHudBottomY + 6;
     const container = this.add.container(startX, targetY).setDepth(40);
     const gap = 7;
-    const pillH = touchLayout ? 48 : 36;
     const pillW = choices.map((choice) => {
       const short = choice.short ?? choice.name;
       const stack = `${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`;
@@ -976,7 +986,6 @@ export class UiScene extends Phaser.Scene {
     container.setScale(scale);
     if (this.compactHud) container.x = (this.width - totalW * scale) / 2;
     this.activePerkRects = [];
-    const game = this.scene.get('GameScene');
     let cursorX = 0;
     choices.forEach((choice, index) => {
       const width = pillW[index];
@@ -985,19 +994,15 @@ export class UiScene extends Phaser.Scene {
       bg.fillStyle(0x0D141F, 0.96).fillRoundedRect(cursorX, 0, width, pillH, 7);
       bg.lineStyle(1, 0xA87828, 0.85).strokeRoundedRect(cursorX + 0.5, 0.5, width - 1, pillH - 1, 7);
       bg.fillStyle(0x04070C, 0.55).fillRoundedRect(cursorX + 2, pillH - 5, width - 4, 3, 1.5);
-      if (!touchLayout) { bg.fillStyle(0x1B2635, 1).fillRoundedRect(cursorX + 7, 8, 20, 20, 5); bg.lineStyle(1, 0xD9A441, 0.55).strokeRoundedRect(cursorX + 7, 8, 20, 20, 5); }
-      const keyText = this.add.text(cursorX + 17, 18, String(index + 1), {
-        fontFamily: NUM_FONT, fontSize: '11px', color: '#FFE08A', fontStyle: 'bold',
-      }).setOrigin(0.5);
-      keyText.setVisible(!touchLayout);
       const short = choice.short ?? choice.name;
-      const labelText = this.add.text(cursorX + (touchLayout ? 12 : 34), pillH / 2, short, {
+      const pillCenterY = pillH / 2;
+      const labelText = this.add.text(cursorX + 12, pillCenterY, short, {
         fontFamily: UI_FONT, fontSize: compact ? '11px' : '12px', color: '#F1F5F9', fontStyle: 'bold',
       }).setOrigin(0, 0.5);
-      const stackText = this.add.text(cursorX + width - 8, 18, `${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`, {
+      const stackText = this.add.text(cursorX + width - 12, pillCenterY, `${Math.min(PERK_MAX_STACK, choice.stacks + 1)}/${PERK_MAX_STACK}`, {
         fontFamily: NUM_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold',
       }).setOrigin(1, 0.5);
-      const hit = this.add.rectangle(cursorX + width / 2, pillH / 2, width, pillH, 0x000000, 0.001)
+      const hit = this.add.rectangle(cursorX + width / 2, pillCenterY, width, pillH, 0x000000, 0.001)
         .setInteractive({ useHandCursor: true });
       hit.on('pointerdown', (pointer: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
         event?.stopPropagation();
@@ -1007,10 +1012,10 @@ export class UiScene extends Phaser.Scene {
         audio.playUiClick();
         game.events.emit('pickPerk', index);
       });
-      container.add([bg, keyText, labelText, stackText, hit]);
+      container.add([bg, labelText, stackText, hit]);
       cursorX += width + gap;
     });
-    const track = this.add.rectangle(0, pillH + 7, totalW, 3, 0x1E293B, 0.9).setOrigin(0, 0.5);
+    const track = this.add.rectangle(0, pillH + 7, totalW, 3, 0x64748B, 0.42).setOrigin(0, 0.5);
     const timerFill = this.add.rectangle(0, pillH + 7, totalW, 3, 0xFBBF24, 0.95).setOrigin(0, 0.5);
     timerFill.setScale(Phaser.Math.Clamp(remaining / Math.max(0.1, this.perkStripDuration), 0, 1), 1);
     container.add([track, timerFill]);
