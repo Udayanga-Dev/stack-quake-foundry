@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { SMASH_ZONE_HEIGHT } from './config';
 import { audio } from './audio';
-import { AD_RAIL_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PERK_STRIP_SECONDS, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance, responsiveState } from './config';
+import { AD_RAIL_HEIGHT, COMPACT_HUD_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, HULLS, PERK_MAX_STACK, PERK_STRIP_SECONDS, PORT_AHEAD_ALERT_METERS, STORAGE_SCRAP_KEY, STORAGE_HULLS_KEY, STORAGE_SELECTED_HULL_KEY, legDistance, responsiveState } from './config';
 import { hasExternalBannerAd } from './portal';
 import type { FailureReason } from './gameScene';
 
@@ -57,6 +57,10 @@ function formatCommaPadded(value: number): string {
 }
 
 export class UiScene extends Phaser.Scene {
+  public topHudBottomY = HUD_HEIGHT;
+  public smashZoneTopY = GAME_HEIGHT - AD_RAIL_HEIGHT - SMASH_ZONE_HEIGHT;
+  public activePerkRects: Phaser.Geom.Rectangle[] = [];
+  public get isMenuOpen(): boolean { return !!this.overlayMode; }
   private scoreCaption!: Phaser.GameObjects.Text;
   private scoreText!: Phaser.GameObjects.Text;
   private comboBg!: Phaser.GameObjects.Graphics;
@@ -205,13 +209,13 @@ export class UiScene extends Phaser.Scene {
     this.scrapText = this.add.text(0, 0, 'SCRAP 0', { fontFamily: UI_FONT, fontSize: '12px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(1, 0.5);
     this.pauseButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
     this.pauseIcon = this.add.graphics().setDepth(1);
-    this.pauseButton.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('pause'); });
+    this.pauseButton.on('pointerdown', (p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => { e.stopPropagation(); this.scene.get('GameScene').events.emit('uiPointerClaim', p.id); audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('pause'); });
     this.musicButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
     this.musicIcon = this.add.graphics().setDepth(1);
-    this.musicButton.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('music'); });
+    this.musicButton.on('pointerdown', (p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => { e.stopPropagation(); this.scene.get('GameScene').events.emit('uiPointerClaim', p.id); audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('music'); });
     this.soundButton = this.add.rectangle(0, 0, 36, 36, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
     this.soundIcon = this.add.graphics().setDepth(1);
-    this.soundButton.on('pointerdown', () => { audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('mute'); });
+    this.soundButton.on('pointerdown', (p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => { e.stopPropagation(); this.scene.get('GameScene').events.emit('uiPointerClaim', p.id); audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('mute'); });
 
     // Bottom forged-steel Smash / Weld button
     this.smashButton = this.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 74).setDepth(20);
@@ -226,8 +230,9 @@ export class UiScene extends Phaser.Scene {
     this.smashButton.on('pointerup', () => this.smashButton.setScale(this.compactHud ? 1 : Math.min(1, (this.width - 24) / 320)));
     this.smashButton.on('pointerupoutside', () => this.smashButton.setScale(this.compactHud ? 1 : Math.min(1, (this.width - 24) / 320)));
     this.smashZone = this.add.rectangle(0, 0, 1, 1, 0x000000, 0.001).setDepth(21).setInteractive();
-    this.smashZone.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
+    this.smashZone.on('pointerdown', (pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
       event.stopPropagation();
+      this.scene.get('GameScene').events.emit('uiPointerClaim', pointer.id);
       const weldReady = this.state.hasValidWeld && this.state.weldCount >= 2;
       if (weldReady && typeof navigator !== 'undefined') navigator.vibrate?.(15);
       this.tweens.killTweensOf(this.smashButton);
@@ -298,6 +303,9 @@ export class UiScene extends Phaser.Scene {
     this.touchDevice = responsive.isTouchDevice;
     this.safeTop = responsive.safeAreaTop;
     this.safeBottom = responsive.safeAreaBottom;
+    this.topHudBottomY = (this.compactHud ? COMPACT_HUD_HEIGHT : HUD_HEIGHT) + this.safeTop;
+    this.smashZoneTopY = height - AD_RAIL_HEIGHT - this.safeBottom - SMASH_ZONE_HEIGHT;
+    this.activePerkRects = [];
     const narrow = width < 780;
     const compact = width < 520;
     this.lastLayoutNarrow = narrow;
@@ -339,7 +347,7 @@ export class UiScene extends Phaser.Scene {
       this.speedText?.setPosition(barRight, top + 101).setFontSize(9).setOrigin(1, .5);
       this.smashW = Math.min(width - 20, 520);
       this.smashH = 68;
-      const smashZoneY = height - AD_RAIL_HEIGHT - this.safeBottom - 54;
+      const smashZoneY = this.smashZoneTopY + SMASH_ZONE_HEIGHT / 2;
       this.smashButton?.setPosition(width / 2, smashZoneY).setScale(1).setSize(this.smashW, this.smashH);
       this.smashButton?.disableInteractive();
       this.smashZone?.setPosition(width / 2, smashZoneY).setSize(width, SMASH_ZONE_HEIGHT)
@@ -354,7 +362,6 @@ export class UiScene extends Phaser.Scene {
       return;
     }
     this.smashW = 316; this.smashH = 44;
-    this.smashZone?.disableInteractive().setPosition(-1000, -1000);
     this.headerBar?.setOrigin(.5, .5);
 
     this.headerBar?.setPosition(width / 2, HUD_HEIGHT / 2).setSize(width, HUD_HEIGHT);
@@ -398,12 +405,17 @@ export class UiScene extends Phaser.Scene {
 
     // Bottom smash/weld button above minimal 48px ad safe rail
     const btnScale = Math.min(1, (width - 24) / 320);
-    this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - 32).setScale(btnScale);
-    this.smashButton?.setSize(this.smashW, this.smashH).setInteractive(new Phaser.Geom.Rectangle(-158, -22, 316, 44), Phaser.Geom.Rectangle.Contains);
+    this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - 32).setScale(btnScale).disableInteractive();
+    this.smashButton?.setSize(this.smashW, this.smashH);
     if (this.touchDevice) {
       this.smashW = Math.min(width - 20, 520); this.smashH = 68;
-      const smashZoneY = height - AD_RAIL_HEIGHT - this.safeBottom - SMASH_ZONE_HEIGHT / 2;
+      const smashZoneY = this.smashZoneTopY + SMASH_ZONE_HEIGHT / 2;
       this.smashButton?.setPosition(width / 2, smashZoneY).setScale(1).setSize(this.smashW, this.smashH).disableInteractive();
+      this.smashZone?.setPosition(width / 2, smashZoneY).setSize(width, SMASH_ZONE_HEIGHT)
+        .setInteractive(new Phaser.Geom.Rectangle(-width / 2, -SMASH_ZONE_HEIGHT / 2, width, SMASH_ZONE_HEIGHT), Phaser.Geom.Rectangle.Contains);
+    } else {
+      const smashZoneY = this.smashZoneTopY + SMASH_ZONE_HEIGHT / 2;
+      this.smashButton?.setPosition(width / 2, height - AD_RAIL_HEIGHT - 32).setScale(btnScale).setSize(this.smashW, this.smashH).disableInteractive();
       this.smashZone?.setPosition(width / 2, smashZoneY).setSize(width, SMASH_ZONE_HEIGHT)
         .setInteractive(new Phaser.Geom.Rectangle(-width / 2, -SMASH_ZONE_HEIGHT / 2, width, SMASH_ZONE_HEIGHT), Phaser.Geom.Rectangle.Contains);
     }
@@ -715,38 +727,40 @@ export class UiScene extends Phaser.Scene {
       fontStyle: 'bold',
       align: 'center',
     }).setOrigin(0.5);
-    bg.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => { event.stopPropagation(); audio.unlock(); audio.playUiClick(); action(); });
+    bg.on('pointerdown', (pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => { event.stopPropagation(); this.scene.get('GameScene').events.emit('uiPointerClaim', pointer.id); this.scene.get('GameScene').events.emit('requireFreshDown'); audio.unlock(); audio.playUiClick(); action(); });
     parent.add([bg, text]);
   }
 
   private showStartScreen(): void {
     this.clearOverlay();
     this.overlayMode = 'start';
+    this.smashZone.disableInteractive();
     this.overlay = this.add.container(0, 0).setDepth(80);
     const cx = this.width / 2, cy = this.height / 2;
-    const cardW = this.compactHud ? Math.min(this.width - 28, 460) : Math.min(470, this.width - 28), cardH = Math.min(410, this.height - 28);
+    const mobile = this.width < 720, pad = mobile ? 20 : 28;
+    const cardW = Math.min(this.width - (mobile ? 24 : this.width < 1024 ? 64 : 96), mobile ? 400 : this.width < 1024 ? 460 : 480);
+    const innerW = cardW - pad * 2, cardH = Math.min(this.height - 24, this.height < 520 ? 370 : 420);
     const backdrop = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.62).setInteractive();
-    backdrop.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => { event.stopPropagation(); audio.unlock(); audio.playUiClick(); this.scene.get('GameScene').events.emit('play'); });
+    backdrop.on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => event.stopPropagation());
     this.overlay.add(backdrop);
     this.panel(this.overlay, cx, cy, cardW, cardH, GOLD);
-    this.overlay.add(this.add.text(cx, cy - cardH * 0.34, 'STACK-QUAKE FOUNDRY', {
-      fontFamily: UI_FONT, fontSize: this.width < 500 ? '22px' : '28px', color: '#F8FAFC', fontStyle: 'bold', align: 'center',
-    }).setOrigin(0.5));
-    this.overlay.add(this.add.text(cx, cy - 104, 'IRON  ·  MAGMA  ·  MOMENTUM', {
-      fontFamily: UI_FONT, fontSize: '13px', color: '#FBBF24', fontStyle: 'bold', letterSpacing: 1.4,
-    }).setOrigin(0.5));
-    const items = ['AIM A COLUMN AND DROP', 'MATCH COLORS, THEN SMASH', 'WELDS LIGHTEN YOUR LOAD'];
-    items.forEach((item, i) => {
-      const y = cy - 58 + i * 42;
-      this.overlay!.add(this.add.circle(cx - 142, y, 8, [0x00B4D8, 0xF59E0B, 0xF43F5E][i]).setStrokeStyle(2, 0xCBD5E1));
-      this.overlay!.add(this.add.text(cx - 122, y, item, {
-        fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold',
-      }).setOrigin(0, 0.5));
-    });
+    let curY = cy - cardH / 2 + (this.height < 520 ? 22 : 30);
+    const addLine = (text: string, size: number, color: string, height: number, style = 'bold') => {
+      this.overlay!.add(this.add.text(cx, curY + height / 2, text, { fontFamily: UI_FONT, fontSize: `${size}px`, color, fontStyle: style, align: 'center', wordWrap: { width: innerW } }).setOrigin(.5));
+      curY += height;
+    };
+    addLine('STACK-QUAKE FOUNDRY', Math.min(25, innerW / 18), '#F8FAFC', 32);
+    addLine('IRON · MAGMA · MOMENTUM', 10, '#94A3B8', 18);
+    curY += 8;
+    this.overlay.add(this.add.text(cx, curY + 11, '●  AIM   ·   MATCH   ·   SMASH  ●', { fontFamily: UI_FONT, fontSize: '12px', color: '#CBD5E1', fontStyle: 'bold' }).setOrigin(.5));
+    curY += 34;
     const prog = this.readHullProgress();
-    this.overlay.add(this.add.text(cx, cy + 36, `SCRAP ${prog.scrap}`, { fontFamily: UI_FONT, fontSize: '11px', color: '#FCD34D', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5));
-    this.addHullSelector(this.overlay, cx, cy + 66, cardW - 40);
-    this.addAction(this.overlay, cy + cardH * 0.34, 'PLAY  [SPACE / TAP]', () => this.scene.get('GameScene').events.emit('play'), cardW - 60, 54, true);
+    addLine(`BEST  ${this.state.best.toLocaleString('en-US')}     ·     SCRAP  ${prog.scrap}`, 12, '#FCD34D', 22);
+    curY += 8;
+    this.addHullSelector(this.overlay, cx, curY + 32, innerW);
+    curY += 68;
+    this.addAction(this.overlay, curY + 28, 'PLAY', () => this.scene.get('GameScene').events.emit('play'), innerW, 56, true);
+    if (!this.touchDevice) this.overlay.add(this.add.text(cx, curY + 66, 'Press Space or Click', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8' }).setOrigin(.5));
   }
 
   private readHullProgress(): { scrap: number; unlocked: string[]; selected: string } {
@@ -762,7 +776,8 @@ export class UiScene extends Phaser.Scene {
 
   private addHullSelector(parent: Phaser.GameObjects.Container, cx: number, y: number, width: number): void {
     const prog = this.readHullProgress();
-    const gap = 8, bw = Math.min(156, (width - gap * 2) / 3), bh = 42;
+    const gap = 8, bw = (width - gap * 2) / 3, bh = 58;
+    const shortNames: Record<string, string> = { standard: 'Standard', wide: 'Wide-Keel', ironclad: 'Ironclad' };
     HULLS.forEach((hull, index) => {
       const x = cx + (index - 1) * (bw + gap);
       const unlocked = prog.unlocked.includes(hull.id);
@@ -771,8 +786,9 @@ export class UiScene extends Phaser.Scene {
       const bg = this.add.rectangle(x, y, bw, bh, selected ? 0x2F2412 : 0x0F172A, 1)
         .setStrokeStyle(1.5, selected ? 0xFCD34D : unlocked ? 0x475569 : affordable ? 0x38BDF8 : 0x334155, 1)
         .setInteractive({ useHandCursor: unlocked || affordable });
-      bg.on('pointerdown', (_pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
+      bg.on('pointerdown', (pointer: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => {
         event.stopPropagation();
+        this.scene.get('GameScene').events.emit('uiPointerClaim', pointer.id);
         audio.unlock();
         let next = this.readHullProgress();
         if (unlocked || next.scrap >= hull.cost) {
@@ -788,9 +804,9 @@ export class UiScene extends Phaser.Scene {
           this.refreshOverlay();
         }
       });
-      const title = this.add.text(x, y - 8, hull.name, { fontFamily: UI_FONT, fontSize: '10px', color: selected ? '#FFE7A3' : '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
+      const title = this.add.text(x, y - 9, shortNames[hull.id] ?? hull.name, { fontFamily: UI_FONT, fontSize: bw < 82 ? '8px' : '10px', color: selected ? '#FFE7A3' : '#E2E8F0', fontStyle: 'bold' }).setOrigin(0.5);
       const subText = selected ? 'ACTIVE' : unlocked ? 'OWNED' : `${hull.cost} SCRAP`;
-      const sub = this.add.text(x, y + 9, subText, { fontFamily: UI_FONT, fontSize: '9px', color: selected ? '#FCD34D' : unlocked ? '#94A3B8' : affordable ? '#7DD3FC' : '#64748B', fontStyle: 'bold' }).setOrigin(0.5);
+      const sub = this.add.text(x, y + 11, subText, { fontFamily: UI_FONT, fontSize: bw < 82 ? '7px' : '9px', color: selected ? '#FCD34D' : unlocked ? '#94A3B8' : affordable ? '#7DD3FC' : '#64748B', fontStyle: 'bold' }).setOrigin(0.5);
       parent.add([bg, title, sub]);
     });
   }
@@ -798,21 +814,42 @@ export class UiScene extends Phaser.Scene {
   private showPause(): void {
     this.clearOverlay();
     this.overlayMode = 'pause';
+    this.smashZone.disableInteractive();
     this.overlay = this.add.container(0, 0).setDepth(80);
-    this.overlay.add(this.add.rectangle(this.width / 2, this.height / 2, this.width, this.height, 0x050913, 0.7).setInteractive());
+    const pauseScrim = this.add.rectangle(this.width / 2, this.height / 2, this.width, this.height, 0x050913, 0.7).setInteractive();
+    pauseScrim.on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => event.stopPropagation());
+    this.overlay.add(pauseScrim);
     const cx = this.width / 2, cy = this.height / 2;
-    this.panel(this.overlay, cx, cy, this.compactHud ? Math.min(this.width - 28, 460) : Math.min(380, this.width - 32), 250, GOLD);
-    this.overlay.add(this.add.text(cx, cy - 78, 'FOUNDRY PAUSED', { fontFamily: UI_FONT, fontSize: '24px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(0.5));
-    this.addAction(this.overlay, cy - 6, 'RESUME  [ESC / SPACE]', () => this.scene.get('GameScene').events.emit('resume'), Math.min(310, this.width - 56), 48, true);
-    this.addAction(this.overlay, cy + 56, 'RESTART RUN', () => this.scene.get('GameScene').events.emit('retry'), Math.min(310, this.width - 56));
+    const mobile = this.width < 720, pad = mobile ? 20 : 28;
+    const panelW = Math.min(this.width - (mobile ? 24 : this.width < 1024 ? 64 : 96), mobile ? 400 : this.width < 1024 ? 460 : 480);
+    const innerW = panelW - pad * 2, panelH = Math.min(this.height - 24, 300);
+    this.panel(this.overlay, cx, cy, panelW, panelH, GOLD);
+    let curY = cy - panelH / 2 + (this.height < 520 ? 22 : 30);
+    this.overlay.add(this.add.text(cx, curY + 16, 'PAUSED', { fontFamily: UI_FONT, fontSize: '24px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(.5));
+    curY += 48;
+    this.addAction(this.overlay, curY + 27, 'RESUME', () => this.scene.get('GameScene').events.emit('resume'), innerW, 54, true);
+    curY += 70;
+    this.addAction(this.overlay, curY + 23, 'RESTART', () => this.scene.get('GameScene').events.emit('retry'), innerW, 46);
+    curY += 62;
+    const toggleGap = 8, toggleW = (innerW - toggleGap) / 2, toggleY = curY + 13;
+    [[`MUSIC ${this.state.musicMuted ? 'OFF' : 'ON'}`, 'music'], [`SFX ${this.state.muted ? 'OFF' : 'ON'}`, 'mute']].forEach(([label, eventName], index) => {
+      const x = cx + (index === 0 ? -1 : 1) * (toggleW + toggleGap) / 2;
+      const button = this.add.rectangle(x, toggleY, toggleW, 30, STEEL_CARD, 1).setStrokeStyle(1, BEVEL).setInteractive({ useHandCursor: true });
+      const text = this.add.text(x, toggleY, label, { fontFamily: UI_FONT, fontSize: '10px', color: '#CBD5E1', fontStyle: 'bold' }).setOrigin(.5);
+      button.on('pointerdown', (p: Phaser.Input.Pointer, _x: number, _y: number, e: Phaser.Types.Input.EventData) => { e.stopPropagation(); this.scene.get('GameScene').events.emit('uiPointerClaim', p.id); this.scene.get('GameScene').events.emit(eventName); audio.playUiClick(); this.refreshOverlay(); });
+      this.overlay!.add([button, text]);
+    });
   }
 
   private showRescuePrompt(): void {
     this.clearOverlay();
     this.overlayMode = 'rescue';
+    this.smashZone.disableInteractive();
     this.overlay = this.add.container(0, 0).setDepth(80);
     const cx = this.width / 2, cy = this.height / 2, cardW = this.compactHud ? Math.min(this.width - 28, 460) : Math.min(500, this.width - 28), cardH = 236;
-    this.overlay.add(this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.66).setInteractive());
+    const rescueScrim = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.66).setInteractive();
+    rescueScrim.on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => event.stopPropagation());
+    this.overlay.add(rescueScrim);
     this.panel(this.overlay, cx, cy, cardW, cardH, 0xFB7185);
     this.overlay.add(this.add.text(cx, cy - 69, 'HULL CRITICAL', { fontFamily: UI_FONT, fontSize: this.width < 500 ? '20px' : '25px', color: '#FFF1F2', fontStyle: 'bold' }).setOrigin(0.5));
     this.overlay.add(this.add.text(cx, cy - 37, 'EMERGENCY PUMP?  [WATCH AD]', { fontFamily: UI_FONT, fontSize: '13px', color: '#FDBA74', fontStyle: 'bold' }).setOrigin(0.5));
@@ -830,36 +867,28 @@ export class UiScene extends Phaser.Scene {
     this.gameOverState = { score, best, revived, doubled, distance, reason, newRecord };
     this.clearOverlay();
     this.overlayMode = 'gameover';
+    this.smashZone.disableInteractive();
     this.overlay = this.add.container(0, 0).setDepth(80);
-    const cx = this.width / 2, cy = this.height / 2, cardW = this.compactHud ? Math.min(this.width - 28, 460) : Math.min(500, this.width - 28), cardH = Math.min(540, this.height - 16);
-    this.overlay.add(this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.78).setInteractive());
+    const cx = this.width / 2, cy = this.height / 2;
+    const mobile = this.width < 720, pad = mobile ? 20 : 28;
+    const cardW = Math.min(this.width - (mobile ? 24 : this.width < 1024 ? 64 : 96), mobile ? 400 : this.width < 1024 ? 460 : 480);
+    const innerW = cardW - pad * 2, cardH = Math.min(this.height - 24, this.height < 520 ? 360 : 440);
+    const gameOverScrim = this.add.rectangle(cx, cy, this.width, this.height, 0x050913, 0.78).setInteractive();
+    gameOverScrim.on('pointerdown', (_p: Phaser.Input.Pointer, _x: number, _y: number, event: Phaser.Types.Input.EventData) => event.stopPropagation());
+    this.overlay.add(gameOverScrim);
     this.panel(this.overlay, cx, cy, cardW, cardH, reason === 'capsized' ? 0xFB7185 : GOLD);
-    const reasonText: Record<FailureReason, string> = { capsized: 'CAPSIZED!', overload: 'SUNK BY OVERLOAD!', stack: 'STACK OVERFLOW!' };
-    this.overlay.add(this.add.text(cx, cy - cardH * 0.38, reasonText[reason], {
-      fontFamily: UI_FONT, fontSize: this.width < 500 ? '22px' : '28px', color: reason === 'capsized' ? '#FDA4AF' : '#F8FAFC', fontStyle: 'bold', align: 'center',
-    }).setOrigin(0.5));
-    if (newRecord) {
-      this.overlay.add(this.add.text(cx, cy - cardH * 0.27, 'NEW RECORD', {
-        fontFamily: UI_FONT, fontSize: '13px', color: '#FFE7A3', fontStyle: 'bold', backgroundColor: '#573B12', padding: { x: 10, y: 5 },
-      }).setOrigin(0.5));
-    }
-    const statsY = cy - 66, statW = Math.min(185, cardW * 0.39);
-    for (const [x, title, value] of [[cx - cardW * 0.22, 'FINAL SCORE', Math.floor(score).toLocaleString('en-US')], [cx + cardW * 0.22, 'DISTANCE', `${Math.floor(distance)} m`]] as const) {
-      const card = this.add.rectangle(x, statsY, statW, 76, STEEL_CARD, 1).setStrokeStyle(1, BEVEL);
-      this.overlay.add(card);
-      this.overlay.add(this.add.text(x, statsY - 17, title, { fontFamily: UI_FONT, fontSize: '13px', color: '#CBD5E1', fontStyle: 'bold' }).setOrigin(0.5));
-      this.overlay.add(this.add.text(x, statsY + 11, value, { fontFamily: NUM_FONT, fontSize: this.width < 500 ? '18px' : '22px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(0.5));
-    }
-    this.overlay.add(this.add.text(cx, statsY + 55, `BEST  ${Math.floor(best).toLocaleString('en-US')}   ·   SCRAP  ${this.readHullProgress().scrap}`, { fontFamily: NUM_FONT, fontSize: '13px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(0.5));
-    this.addHullSelector(this.overlay, cx, cy + 26, cardW - 40);
-    const goals = ['REACH 350m', 'SCORE 5,000', 'STREAK x2'];
-    this.overlay.add(this.add.text(cx, cy + 63, 'QUICK RUN GOALS  ·  +75 SCRAP EACH', { fontFamily: UI_FONT, fontSize: '10px', color: '#94A3B8', fontStyle: 'bold', letterSpacing: 1 }).setOrigin(0.5));
-    goals.forEach((goal, index) => {
-      const gx = cx + (index - 1) * Math.min(150, (cardW - 60) / 3);
-      this.overlay!.add(this.add.text(gx, cy + 80, `◇ ${goal}  +75`, { fontFamily: UI_FONT, fontSize: '10px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(0.5));
-    });
-    this.addAction(this.overlay, cy + 118, 'PLAY AGAIN  [SPACE / TAP]', () => this.scene.get('GameScene').events.emit('retry'), cardW - 52, 48, true);
-    this.addAction(this.overlay, cy + 170, doubled ? '2X SCRAP & SCORE CLAIMED' : '2X SCRAP & SCORE · WATCH AD', () => { if (!doubled) this.scene.get('GameScene').events.emit('doubleScore'); }, cardW - 52, 40);
+    let curY = cy - cardH / 2 + (this.height < 520 ? 18 : 24);
+    this.overlay.add(this.add.text(cx, curY + 15, 'RUN OVER', { fontFamily: UI_FONT, fontSize: '22px', color: reason === 'capsized' ? '#FDA4AF' : '#F8FAFC', fontStyle: 'bold' }).setOrigin(.5));
+    curY += 38;
+    this.overlay.add(this.add.text(cx, curY + 27, Math.floor(score).toLocaleString('en-US'), { fontFamily: NUM_FONT, fontSize: '34px', color: '#F8FAFC', fontStyle: 'bold' }).setOrigin(.5));
+    curY += 57;
+    const scrap = this.readHullProgress().scrap;
+    this.overlay.add(this.add.text(cx, curY + 10, `BEST ${Math.floor(best).toLocaleString('en-US')}   ·   +SCRAP ${scrap}`, { fontFamily: NUM_FONT, fontSize: this.width < 360 ? '9px' : '11px', color: '#FCD34D', fontStyle: 'bold' }).setOrigin(.5));
+    curY += 25;
+    this.addHullSelector(this.overlay, cx, curY + 30, innerW);
+    curY += 65;
+    if (!doubled) { this.addAction(this.overlay, curY + 19, '2X SCRAP', () => this.scene.get('GameScene').events.emit('doubleScore'), innerW, 38); curY += 46; }
+    this.addAction(this.overlay, curY + 27, 'PLAY AGAIN', () => this.scene.get('GameScene').events.emit('retry'), innerW, 54, true);
   }
 
   private showPerkStrip(choices: PerkChoice[]): void {
@@ -878,8 +907,7 @@ export class UiScene extends Phaser.Scene {
     const touchLayout = compact || this.touchDevice;
     const startX = compact ? 8 : 14;
     const targetY = this.compactHud ? 112 + this.safeTop + 6 : HUD_HEIGHT + 8;
-    const container = this.add.container(startX, animateIn ? targetY - 16 : targetY).setDepth(40);
-    if (animateIn) container.setAlpha(0);
+    const container = this.add.container(startX, targetY).setDepth(40);
     const gap = 7;
     const pillH = touchLayout ? 48 : 36;
     const pillW = choices.map((choice) => {
@@ -893,10 +921,12 @@ export class UiScene extends Phaser.Scene {
     const scale = Math.min(1, (this.width - startX * 2) / totalW);
     container.setScale(scale);
     if (this.compactHud) container.x = (this.width - totalW * scale) / 2;
+    this.activePerkRects = [];
     const game = this.scene.get('GameScene');
     let cursorX = 0;
     choices.forEach((choice, index) => {
       const width = pillW[index];
+      this.activePerkRects.push(new Phaser.Geom.Rectangle(container.x + cursorX * scale, targetY, width * scale, pillH * scale));
       const bg = this.add.graphics();
       bg.fillStyle(0x0D141F, 0.96).fillRoundedRect(cursorX, 0, width, pillH, 7);
       bg.lineStyle(1, 0xA87828, 0.85).strokeRoundedRect(cursorX + 0.5, 0.5, width - 1, pillH - 1, 7);
@@ -918,6 +948,7 @@ export class UiScene extends Phaser.Scene {
       hit.on('pointerdown', (pointer: Phaser.Input.Pointer, _lx: number, _ly: number, event: Phaser.Types.Input.EventData) => {
         event?.stopPropagation();
         if (pointer.button !== 0) return;
+        game.events.emit('uiPointerClaim', pointer.id);
         audio.unlock();
         audio.playUiClick();
         game.events.emit('pickPerk', index);
@@ -932,7 +963,7 @@ export class UiScene extends Phaser.Scene {
     this.perkStrip = container;
     this.perkStripTimerFill = timerFill;
     if (animateIn) {
-      this.tweens.add({ targets: container, y: targetY, alpha: 1, duration: 180, ease: 'Cubic.Out' });
+      this.tweens.add({ targets: container, alpha: 1, duration: 180, ease: 'Cubic.Out' });
     }
   }
 
@@ -940,6 +971,7 @@ export class UiScene extends Phaser.Scene {
     if (this.perkStrip) this.tweens.killTweensOf(this.perkStrip);
     this.perkStrip?.destroy(true);
     this.perkStrip = undefined;
+    this.activePerkRects = [];
     this.perkStripTimerFill = undefined;
   }
 
@@ -951,6 +983,10 @@ export class UiScene extends Phaser.Scene {
     this.perkStripRemaining = 0;
     this.perkStripLastScale = -1;
     if (!strip) return;
+    strip.each((child: Phaser.GameObjects.GameObject) => {
+      const interactive = child as Phaser.GameObjects.GameObject & { disableInteractive?: () => Phaser.GameObjects.GameObject };
+      interactive.disableInteractive?.();
+    });
     this.tweens.killTweensOf(strip);
     this.tweens.add({
       targets: strip, y: strip.y - 10, alpha: 0, duration: 170, ease: 'Cubic.In',
@@ -1003,5 +1039,8 @@ export class UiScene extends Phaser.Scene {
     this.overlay?.destroy(true);
     this.overlay = undefined;
     this.overlayMode = undefined;
+    const y = this.smashZoneTopY + SMASH_ZONE_HEIGHT / 2;
+    this.smashZone?.setPosition(this.width / 2, y).setSize(this.width, SMASH_ZONE_HEIGHT)
+      .setInteractive(new Phaser.Geom.Rectangle(-this.width / 2, -SMASH_ZONE_HEIGHT / 2, this.width, SMASH_ZONE_HEIGHT), Phaser.Geom.Rectangle.Contains);
   }
 }
