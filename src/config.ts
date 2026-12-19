@@ -155,6 +155,7 @@ export const MAX_BOOST_MULTIPLIER = 2.0;
 export const HUD_HEIGHT = 76;
 export const AD_RAIL_HEIGHT = 48;
 export const COMPACT_HUD_HEIGHT = 112;
+export const COMPACT_HUD_UI_HEIGHT = 118;
 export const SMASH_ZONE_HEIGHT = 108;
 export const PORTRAIT_BARGE_WIDTH_RATIO = 0.74;
 export const PORTRAIT_MAX_TILT_DEG = 18;
