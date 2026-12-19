@@ -234,6 +234,8 @@ export class GameScene extends Phaser.Scene {
   private swellLift = 0;
   private ambientAudioClock = 0;
   private scrap = 0;
+  private runScrap = 0;
+  private runGeneration = 0;
   private hullId: HullId = 'standard';
   private unlockedHulls: string[] = ['standard'];
   private singleHint?: Phaser.GameObjects.Text;
@@ -250,9 +252,10 @@ export class GameScene extends Phaser.Scene {
   public constructor() { super('GameScene'); }
 
   public create(): void {
+    this.runGeneration += 1;
     this.tweens.killAll();
     this.time.removeAllEvents();
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk', 'requireFreshDown', 'uiPointerClaim']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk', 'requireFreshDown', 'uiPointerClaim', 'menuVisibility']) this.events.off(event);
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.off('pointerupoutside'); this.input.off('pointercancel');
     this.aimPointerId = null;
@@ -272,7 +275,7 @@ export class GameScene extends Phaser.Scene {
     this.planingPitch = 0;
     this.currentBoostMultiplier = 1;
     this.lavaSparkClock = 0; this.hullSizzleClock = 0; this.bowDropletClock = 0;
-    this.score = 0; this.totalWelds = 0; this.keyHintsAlpha = .82; this.combo = 1; this.overdriveUntil = 0;
+    this.score = 0; this.totalWelds = 0; this.runScrap = 0; this.keyHintsAlpha = .82; this.combo = 1; this.overdriveUntil = 0;
     this.distanceMeters = 0; this.cruiseSpeed = BASE_CRUISE_SPEED; this.cruiseState.distanceMeters = 0; this.cruiseState.speed = BASE_CRUISE_SPEED; this.surgeUntil = 0; this.invulnerableUntil = 0; this.rescuePrompt = false; this.rescuePromptShown = false; this.nextPortAt = legDistance(1); this.legPortNumber = 1; this.bridgesSpawnedThisLeg = 0; this.activePortGrand = false; this.lastBridgeLeg = -1; this.gateX = -1000;
     this.gateClearance = 6; this.harborX = -1000; this.activePortNumber = 0; this.portHarvested = false; this.portFlashIntensity = 0; this.activePopups = [];
     this.buoyancy = PHYSICS.buoyancy; this.centerPull = PHYSICS.centerPull; this.cooldownScale = 1;
@@ -605,6 +608,15 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard?.on('keyup', this.onKeyUp, this);
     this.input.addPointer(2);
     this.events.on('uiPointerClaim', (id: number) => this.uiClaimedPointerIds.add(id));
+    this.events.on('menuVisibility', (open: boolean) => {
+      this.weldPrompt?.setVisible(!open && this.weldPrompt.active);
+      this.plasmaGraphics?.setVisible(!open);
+      if (open) {
+        this.plasmaGraphics?.clear();
+        this.weldArcsVisible = false;
+        this.weldSeams?.forEach((seam) => seam.setVisible(false));
+      }
+    });
     const clearAim = () => { this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.requireFreshDown = false; };
     document.addEventListener('visibilitychange', clearAim);
     window.addEventListener('blur', clearAim);
@@ -649,7 +661,7 @@ export class GameScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk', 'requireFreshDown', 'uiPointerClaim', 'menuVisibility']) this.events.off(event);
     this.input.removeAllListeners();
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
@@ -1720,7 +1732,12 @@ export class GameScene extends Phaser.Scene {
     return zone.scrap + (this.mkLoop - 1) * ZONE_SCRAP_LOOP_BONUS;
   }
   private addScrap(amount: number, extraMultiplier = 1): void {
-    this.scrap = Math.max(0, this.scrap + Math.floor(amount * this.zoneScrapMultiplier() * extraMultiplier));
+    this.grantScrap(Math.floor(amount * this.zoneScrapMultiplier() * extraMultiplier), true);
+  }
+  private grantScrap(amount: number, countForRun: boolean): void {
+    const award = Math.max(0, Math.floor(amount));
+    this.scrap += award;
+    if (countForRun) this.runScrap += award;
     try { globalThis.localStorage?.setItem(STORAGE_SCRAP_KEY, String(this.scrap)); } catch { /* keep in memory */ }
   }
   private applyPerkStats(): void {
@@ -2105,20 +2122,24 @@ export class GameScene extends Phaser.Scene {
     });
   }
   private async doubleScore(): Promise<void> {
-    if (!this.gameOver || this.doubledScore || this.adBusy) return;
+    if (!this.gameOver || this.doubledScore || this.adBusy || this.runScrap <= 0) return;
+    const claimRun = this.runGeneration;
     this.adBusy = true;
-    const granted = await requestRewardedAd('doubleScore'); this.adBusy = false;
+    const granted = await requestRewardedAd('doubleScore');
+    if (claimRun !== this.runGeneration || !this.gameOver) return;
+    this.adBusy = false;
     if (granted) {
       this.doubledScore = true;
       this.score *= 2; this.distanceMeters *= 2; this.best = Math.max(this.best, this.score);
-      this.addScrap(Math.floor(this.score / 100));
+      this.grantScrap(this.runScrap, false);
       try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* keep score for this run */ }
-      this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart);
+      this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart, this.runScrap, this.scrap);
     }
   }
   private retry(): void {
+    this.runGeneration += 1;
     this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.requireFreshDown = false;
-    this.gameOver = false; this.rescuePrompt = false; this.sinking = false; this.adBusy = false;
+    this.gameOver = false; this.rescuePrompt = false; this.sinking = false; this.adBusy = false; this.runScrap = 0;
     this.barge.angle = 0; this.barge.angularVelocity = 0; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
     this.blocks = []; this.debrisBodies.forEach(({ sprite }) => sprite.setVisible(false)); this.debrisBodies = [];
     this.dropInProgress = false; this.bufferedDropUntil = 0; this.distanceMeters = 0; this.score = 0; this.combo = 1;
@@ -2155,7 +2176,7 @@ export class GameScene extends Phaser.Scene {
     if (this.score >= 5000) this.addScrap(75);
     if (this.streak >= 2) this.addScrap(75);
     try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* best score remains available for this run */ }
-    this.time.delayedCall(220, () => this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart));
+    this.time.delayedCall(220, () => this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart, this.runScrap, this.scrap));
   }
   private settleAndRecount(): void {
     settleBlocks(this.blocks);
@@ -3269,12 +3290,14 @@ export class GameScene extends Phaser.Scene {
       if (this.heldBlockWasTinted) { this.heldBlockSprite.clearTint(); this.tintCache.delete(this.heldBlockSprite); this.heldBlockWasTinted = false; }
       this.setAlphaIfChanged(this.heldBlockSprite, 1);
     }
+    const menuOpen = Boolean((this.scene.get('UiScene') as import('./uiScene').UiScene | undefined)?.isMenuOpen);
     let seamCount = 0;
     this.weldArcClock += dt;
-    const redrawWeldArcs = this.hasValidWeld && (!this.weldArcsVisible || this.weldArcClock >= .1);
+    if (menuOpen) { this.plasmaGraphics.clear(); this.weldArcsVisible = false; }
+    const redrawWeldArcs = !menuOpen && this.hasValidWeld && (!this.weldArcsVisible || this.weldArcClock >= .1);
     if (redrawWeldArcs) { this.plasmaGraphics.clear(); this.weldArcClock = 0; this.weldArcsVisible = true; }
     else if (!this.hasValidWeld && this.weldArcsVisible) { this.plasmaGraphics.clear(); this.weldArcsVisible = false; }
-    if (this.hasValidWeld) {
+    if (this.hasValidWeld && !menuOpen) {
       const pulse = Math.min(1.3, .72 + .28 * Math.sin(this.visualTime * 8) + this.weldSeamFlash * .55);
       for (const cluster of this.cachedClusters) for (const block of cluster) for (const next of cluster) {
         if (!((block.col + 1 === next.col && block.row === next.row) || (block.row + 1 === next.row && block.col === next.col))) continue;
@@ -3284,7 +3307,7 @@ export class GameScene extends Phaser.Scene {
         const seam = this.weldSeams[seamCount++];
         seam.setPosition(mx, my).setRotation(visualAngle + (horizontal ? Math.PI / 2 : 0))
           .setDisplaySize((horizontal ? BLOCK_HEIGHT : BLOCK_WIDTH) * this.worldScale * .78, 8 * this.worldScale)
-          .setAlpha(pulse).setVisible(true);
+          .setAlpha(pulse).setVisible(!menuOpen);
         if (redrawWeldArcs) {
           const jitter = Math.sin(this.visualTime * 47 + seamCount * 3) * 8;
           this.plasmaGraphics.lineStyle(4, 0xffffff, .95).lineBetween(p1.x, p1.y, mx + jitter, my - jitter);
