@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { AD_RAIL_HEIGHT, COMPACT_HUD_HEIGHT, HUD_HEIGHT, PORTRAIT_BARGE_WIDTH_RATIO, PORTRAIT_BOAT_SURGE_SCALE, PORTRAIT_MAX_TILT_DEG, SMASH_ZONE_HEIGHT } from './config';
+import { AD_RAIL_HEIGHT, COMPACT_HUD_HEIGHT, COMPACT_HUD_UI_HEIGHT, HUD_HEIGHT, PORTRAIT_BARGE_WIDTH_RATIO, PORTRAIT_BOAT_SURGE_SCALE, PORTRAIT_CRANE_RAIL_DROP, PORTRAIT_MAX_TILT_DEG, PORTRAIT_RAIL_PERK_CLEARANCE, SMASH_ZONE_HEIGHT } from './config';
 import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_START_SECONDS, BARGE_CENTER_X, BARGE_CENTER_Y, BASE_CRUISE_SPEED, BLOCK_HEIGHT, BLOCK_ROW_STEP, BLOCK_WIDTH, CRANE_EDGE_DEADZONE_PX, CRANE_SPRING_OMEGA, INGOT_VISUAL_HEIGHT_SCALE, BOAT_PLANING_PITCH_DEG, BOAT_SURGE_LUNGE_PX, BOAT_WAVE_SURGE_PX, BOOST_CAMERA_ZOOM, BOOST_SPEED_MULTIPLIER, BRIDGE_BASE_DECK_OFFSET, BRIDGE_LONG_LEG_FRACTIONS, BRIDGE_LONG_LEG_MIN, BRIDGE_LONG_LEG_PORT_CLEARANCE, BRIDGE_PIER_BED_DEPTH, BRIDGE_PORT_EXIT_CLEARANCE_METERS, BRIDGE_RECOIL_PX, CELL_SIZE, COLORS, DROP_ACCELERATION, DROP_DURATION_MS, ENV_PX_PER_METER, ENVIRONMENT_OFFSCREEN_BUFFER, ENVIRONMENT_SCROLL_FACTOR, FORGED_INGOT_VALUE, GAME_HEIGHT, GAME_WIDTH, GRAND_SMELTER_SCORE_MULT, GRID_COLUMNS, GRID_ROWS, HAMMER_COOLDOWN, HULL_CRITICAL_MASS, HULL_WARNING_RATIO, INPUT_BUFFER_MS, KEY_REPEAT_MS, LANDMARK_OFFSCREEN_EXIT_PX, LAYOUT, MAX_BOOST_MULTIPLIER, MAX_STACK_ROWS, MUTATOR_FX, MUTATORS, ONBOARDING_DISTANCE, ONBOARDING_DROP_SECONDS, OVERDRIVE_SECONDS, PALETTE, PERKS, PERK_MAX_STACK, PHYSICS, PORT_AHEAD_ALERT_METERS, RAW_CRATE_VALUE, SHAKE_MS, STORAGE_BEST_KEY, SURGE_DISTANCE, SURGE_SECONDS, TIP_ANGLE, VFX, responsiveState } from './config';
 import { GOLD_FLUX_COLOR, HULLS, PERK_AUTO_COOLANT_LOAD, PERK_AUTO_COOLANT_TILT_DEG, PERK_STRIP_SECONDS, SECTORS, STORAGE_HULLS_KEY, STORAGE_SCRAP_KEY, STORAGE_SELECTED_HULL_KEY, WELD_TIERS, ZONE_LOOP_LENGTH, ZONE_SCRAP_LOOP_BONUS, GRAND_SMELTER_SCRAP_MULT, isGrandSmelter, legDistance, portQuota, type HullId, type MutatorId, type PerkId } from './config';
 import { audio, type SmashTier } from './audio';
@@ -246,7 +246,7 @@ export class GameScene extends Phaser.Scene {
   private isCompactLayout = false;
   private safeTopInset = 0;
   private safeBottomInset = 0;
-  private craneRailY: number = LAYOUT.craneY + 8;
+  public craneRailY: number = LAYOUT.craneY + 8;
   private controlHintDismissed = false;
 
   public constructor() { super('GameScene'); }
@@ -1635,7 +1635,13 @@ export class GameScene extends Phaser.Scene {
     this.oreBuckets.forEach((bucket) => bucket.sprite.setScale(bucketScale));
     this.ridgeFlash?.setPosition(width / 2, riverY - 220).setDisplaySize(width + 256, 220);
     this.waterlineReflection?.setDisplaySize(430 * this.worldScale, 48 * this.worldScale);
-    this.craneRailY = this.isPortraitLayout ? Math.max(COMPACT_HUD_HEIGHT + responsive.safeAreaTop + 16, Math.min(height * .24, riverY - height * .52)) : LAYOUT.craneY + 8;
+    const portraitHudBottom = (width < 720 ? COMPACT_HUD_UI_HEIGHT : HUD_HEIGHT) + responsive.safeAreaTop;
+    this.craneRailY = this.isPortraitLayout
+      ? Math.max(
+        Math.max(COMPACT_HUD_HEIGHT + responsive.safeAreaTop + 16, Math.min(height * .24, riverY - height * .52)) + PORTRAIT_CRANE_RAIL_DROP,
+        portraitHudBottom + PORTRAIT_RAIL_PERK_CLEARANCE,
+      )
+      : LAYOUT.craneY + 8;
     this.railTile?.setPosition(-128, this.craneRailY - 10).setSize(width + 256, 20);
     this.hammer?.setPosition(this.rigX, this.craneRailY + 50).setRotation(0).setScale(Math.min(1, width / 900));
     this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], this.craneRailY + 116).setAlpha(this.keyHintsAlpha));
