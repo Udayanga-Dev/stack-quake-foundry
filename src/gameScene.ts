@@ -238,6 +238,8 @@ export class GameScene extends Phaser.Scene {
   private unlockedHulls: string[] = ['standard'];
   private singleHint?: Phaser.GameObjects.Text;
   private aimPointerId: number | null = null;
+  private uiClaimedPointerIds = new Set<number>();
+  private requireFreshDown = false;
   private isPortraitLayout = false;
   private isCompactLayout = false;
   private safeTopInset = 0;
@@ -250,10 +252,11 @@ export class GameScene extends Phaser.Scene {
   public create(): void {
     this.tweens.killAll();
     this.time.removeAllEvents();
-    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk']) this.events.off(event);
+    for (const event of ['smash', 'retry', 'revive', 'skipRescue', 'doubleScore', 'mute', 'music', 'requestHud', 'play', 'pause', 'resume', 'selectHull', 'pickPerk', 'requireFreshDown', 'uiPointerClaim']) this.events.off(event);
     this.input.off('pointermove'); this.input.off('pointerdown'); this.input.off('pointerup');
     this.input.off('pointerupoutside'); this.input.off('pointercancel');
     this.aimPointerId = null;
+    this.uiClaimedPointerIds.clear(); this.requireFreshDown = false;
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
     this.adBusy = false;
@@ -583,7 +586,8 @@ export class GameScene extends Phaser.Scene {
     this.events.on('smash', () => this.smash());
     this.events.on('retry', () => this.retry());
     this.events.on('play', () => this.beginRun());
-    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.aimPointerId = null; this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
+    this.events.on('requireFreshDown', () => { this.requireFreshDown = true; this.aimPointerId = null; });
+    this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
     this.events.on('resume', () => { this.scene.resume(); gameplayStart(); audio.setMusicPaused(false); this.scene.get('UiScene')?.events.emit('resumed'); });
     this.events.on('pickPerk', (index: number) => this.pickPerk(index));
     this.events.on('revive', () => void this.revive());
@@ -599,18 +603,17 @@ export class GameScene extends Phaser.Scene {
     });
     this.input.keyboard?.on('keydown', this.onKeyDown, this);
     this.input.keyboard?.on('keyup', this.onKeyUp, this);
-    if (this.input.manager.pointers.length < 2) this.input.addPointer(1);
-    const clearAim = () => { this.aimPointerId = null; };
+    this.input.addPointer(2);
+    this.events.on('uiPointerClaim', (id: number) => this.uiClaimedPointerIds.add(id));
+    const clearAim = () => { this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.requireFreshDown = false; };
     document.addEventListener('visibilitychange', clearAim);
     window.addEventListener('blur', clearAim);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { document.removeEventListener('visibilitychange', clearAim); window.removeEventListener('blur', clearAim); });
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (this.gameOver) return;
-      const responsive = responsiveState(this.viewportWidth, this.viewportHeight);
       const dragging = this.aimPointerId === pointer.id;
-      if ((responsive.isCompactHud || responsive.isTouchDevice) && !dragging) return;
-      if (this.aimPointerId !== null && !dragging) return;
-      const nextAim = dragging ? this.aimFromPointerX(pointer.x, true) : this.snapAim(pointer.x);
+      if (this.gameOver || !dragging || !pointer.isDown || this.requireFreshDown) return;
+      const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const nextAim = this.aimFromPointerX(world.x, true);
       if (nextAim !== this.aimTargetX) {
         audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
         this.aimTargetX = nextAim;
@@ -618,38 +621,28 @@ export class GameScene extends Phaser.Scene {
     });
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
       audio.unlock();
-      if (this.gameOver || this.scene.isPaused() || this.aimPointerId !== null) return;
-      const responsive = responsiveState(this.viewportWidth, this.viewportHeight);
-      if (responsive.isCompactHud || responsive.isTouchDevice) {
-        const smashZoneTopY = this.viewportHeight - AD_RAIL_HEIGHT - responsive.safeAreaBottom - SMASH_ZONE_HEIGHT;
-        const topHudBottomY = (responsive.isCompactHud ? COMPACT_HUD_HEIGHT : HUD_HEIGHT) + responsive.safeAreaTop;
-        const perkStripBottomY = topHudBottomY + (this.perkPickerActive ? 62 : 0);
-        if (pointer.y <= perkStripBottomY || pointer.y >= smashZoneTopY) return;
-        if (pointer.button === 2) { this.smash(); return; }
-        if (!this.started) return;
-        this.singleHint?.setText('DRAG TO AIM  ·  RELEASE TO DROP');
-        this.aimPointerId = pointer.id;
-        const nextAim = this.aimFromPointerX(pointer.x, false);
-        if (nextAim !== this.aimTargetX) audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
-        this.aimTargetX = nextAim;
-        return;
-      }
-      if (pointer.y < HUD_HEIGHT || pointer.y >= this.viewportHeight - AD_RAIL_HEIGHT - 54 || (this.perkPickerActive && pointer.y < HUD_HEIGHT + 56)) return;
-      if (pointer.button === 2) { this.smash(); return; }
-      const nextAim = this.snapAim(pointer.x);
+      if (this.gameOver || this.scene.isPaused() || this.aimPointerId !== null || this.requireFreshDown || this.uiClaimedPointerIds.has(pointer.id)) return;
+      const ui = this.scene.get('UiScene') as import('./uiScene').UiScene;
+      if (ui.isMenuOpen || pointer.y <= ui.topHudBottomY || pointer.y >= ui.smashZoneTopY || ui.activePerkRects.some((r) => r.contains(pointer.x, pointer.y))) return;
+      const world = this.cameras.main.getWorldPoint(pointer.x, pointer.y);
+      const nextAim = this.aimFromPointerX(world.x, false);
       if (nextAim !== this.aimTargetX) audio.playMove(this.columnNorm(this.aimColumnFor(nextAim)));
       this.aimTargetX = nextAim;
-      this.beginRun();
-      this.dropBlock();
+      if (!this.started) this.beginRun();
+      this.aimPointerId = pointer.id;
     });
     const releaseAim = (pointer: Phaser.Input.Pointer) => {
+      if (this.requireFreshDown) { this.requireFreshDown = false; this.uiClaimedPointerIds.delete(pointer.id); return; }
       if (this.aimPointerId !== pointer.id) return;
       this.aimPointerId = null;
-      if (!this.gameOver && !this.scene.isPaused()) this.dropBlock();
+      if (!this.gameOver && !this.scene.isPaused() && this.started && !this.dropInProgress) this.dropBlock();
+      this.uiClaimedPointerIds.delete(pointer.id);
     };
     this.input.on('pointerup', releaseAim);
     this.input.on('pointerupoutside', releaseAim);
-    this.input.on('pointercancel', (pointer: Phaser.Input.Pointer) => { if (this.aimPointerId === pointer.id) this.aimPointerId = null; });
+    this.input.on('pointercancel', () => { this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.requireFreshDown = false; });
+    this.input.on('pointerup', (pointer: Phaser.Input.Pointer) => this.uiClaimedPointerIds.delete(pointer.id));
+    this.input.on('pointerupoutside', (pointer: Phaser.Input.Pointer) => this.uiClaimedPointerIds.delete(pointer.id));
     this.input.mouse?.disableContextMenu();
     this.renderWorld();
     this.emitHud();
@@ -1900,8 +1893,8 @@ export class GameScene extends Phaser.Scene {
   private aimFromPointerX(x: number, hysteresis: boolean): number {
     const angle = Math.abs(this.barge.angle);
     const halfDeck = (LAYOUT.bargeWidth * Math.cos(angle) + LAYOUT.bargeHeight * Math.sin(angle)) * this.worldScale / 2;
-    const liveRearX = this.bargeX - halfDeck;
-    const liveFrontX = this.bargeX + halfDeck;
+    const liveRearX = this.deckSlotWorldX(0, 0);
+    const liveFrontX = this.deckSlotWorldX(GRID_COLUMNS - 1, 0);
     const left = liveRearX - 24, right = liveFrontX + 24;
     const slotWidth = (right - left) / (GRID_COLUMNS - 1);
     const next = Phaser.Math.Clamp(Math.round((x - left) / slotWidth), 0, GRID_COLUMNS - 1);
@@ -1909,7 +1902,7 @@ export class GameScene extends Phaser.Scene {
     let col = next;
     if (hysteresis && next !== current) {
       const boundary = left + (current + Math.sign(next - current) * .5) * slotWidth;
-      const deadBand = slotWidth * .18;
+      const deadBand = slotWidth * .15;
       if (next > current && x < boundary + deadBand) col = current;
       if (next < current && x > boundary - deadBand) col = current;
     }
@@ -2124,6 +2117,7 @@ export class GameScene extends Phaser.Scene {
     }
   }
   private retry(): void {
+    this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.requireFreshDown = false;
     this.gameOver = false; this.rescuePrompt = false; this.sinking = false; this.adBusy = false;
     this.barge.angle = 0; this.barge.angularVelocity = 0; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
     this.blocks = []; this.debrisBodies.forEach(({ sprite }) => sprite.setVisible(false)); this.debrisBodies = [];
@@ -2149,6 +2143,7 @@ export class GameScene extends Phaser.Scene {
     if (this.gameOver) return;
     this.cancelPerkPicker();
     this.aimPointerId = null;
+    this.uiClaimedPointerIds.clear();
     this.gameOver = true; this.sinking = true; this.currentFailure = reason;
     this.portAheadBadge?.setVisible(false);
     if (Math.abs(this.barge.angle) >= TIP_ANGLE) this.releaseDeckBlocks();

@@ -9,7 +9,8 @@
       :root { --safe-area-top: env(safe-area-inset-top, 0px); --safe-area-bottom: env(safe-area-inset-bottom, 0px); }
       html, body, #app { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; background: #090C15; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; font-family: Inter, system-ui, -apple-system, sans-serif; font-variant-numeric: tabular-nums; }
       #app { position: relative; }
-      canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+      #game-container, #app, canvas { touch-action: none; overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+      canvas { display: block; width: 100%; height: 100%; }
       #ad-banner-slot { position: fixed; z-index: 100; bottom: 0; left: 0; width: 100vw; height: 52px; display: flex; align-items: center; justify-content: center; color: rgba(148, 163, 184, 0.35); background: #080B11; border-top: 1px solid #1E293B; box-sizing: border-box; pointer-events: none; font: 600 10px/1 Inter, system-ui, -apple-system, sans-serif; letter-spacing: 2px; }
       #ad-banner-slot[data-ad-active="true"] #sponsor-slot-label { display: none; }
     </style>
