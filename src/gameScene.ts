@@ -831,8 +831,15 @@ export class GameScene extends Phaser.Scene {
     g.fillStyle(0x2C3748, 1).fillRect(-pierX + 4, top + 14, pierX * 2 - 8, 40);
     g.lineStyle(2, 0x3B4A5E, 1).strokeRect(-pierX - 8, top + 8, pierX * 2 + 16, 55);
     g.lineStyle(1.5, 0x1A212D, 1);
+    const innerLeftX = -pierX - 8 + 1.5;
+    const innerRightX = pierX + 8 - 1.5;
     for (let x = -pierX + 6; x < pierX - 8; x += 44) {
-      g.lineBetween(x, top + 14, x + 44, top + 54); g.lineBetween(x + 44, top + 14, x, top + 54);
+      const x0 = Phaser.Math.Clamp(x, innerLeftX, innerRightX);
+      const x1 = Phaser.Math.Clamp(x + 44, innerLeftX, innerRightX);
+      if (x1 - x0 > 0.001) {
+        g.lineBetween(x0, top + 14, x1, top + 54);
+        g.lineBetween(x1, top + 14, x0, top + 54);
+      }
     }
     g.fillStyle(0x94A3B8, .85);
     for (let x = -pierX + 14; x <= pierX - 14; x += 30) { g.fillCircle(x, top + 11, 1.8); }
