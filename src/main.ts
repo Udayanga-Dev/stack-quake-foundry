@@ -11,6 +11,7 @@ const game = new Phaser.Game({
   width: GAME_WIDTH,
   height: GAME_HEIGHT,
   backgroundColor: PALETTE.BG_OBSIDIAN,
+  audio: { noAudio: true },
   scene: [GameScene, UiScene],
   scale: { mode: Phaser.Scale.RESIZE, autoCenter: Phaser.Scale.NO_CENTER },
   render: { antialias: true, pixelArt: false, powerPreference: 'default' },

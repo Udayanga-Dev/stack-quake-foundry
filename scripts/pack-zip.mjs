@@ -38,10 +38,24 @@ async function copyFiltered(src, dest) {
 try {
   await copyFiltered(distDir, stagingDir);
   if (process.platform === 'win32') {
-    const srcGlob = path.join(stagingDir, '*').replace(/'/g, "''");
+    const srcRoot = stagingDir.replace(/'/g, "''");
     const dstZip = zipPath.replace(/'/g, "''");
+    const psScript = [
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      'Add-Type -AssemblyName System.IO.Compression',
+      `$src = (Resolve-Path '${srcRoot}').Path`,
+      `$dst = '${dstZip}'`,
+      'if (Test-Path $dst) { Remove-Item $dst -Force }',
+      '$archive = [System.IO.Compression.ZipFile]::Open($dst, [System.IO.Compression.ZipArchiveMode]::Create)',
+      'try {',
+      '  Get-ChildItem -Path $src -Recurse -File | ForEach-Object {',
+      "    $rel = $_.FullName.Substring($src.Length).TrimStart('\\', '/').Replace('\\', '/')",
+      '    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null',
+      '  }',
+      '} finally { $archive.Dispose() }',
+    ].join('; ');
     execSync(
-      `powershell -NoProfile -NonInteractive -Command "Compress-Archive -Path '${srcGlob}' -DestinationPath '${dstZip}' -Force"`,
+      `powershell -NoProfile -NonInteractive -Command "${psScript}"`,
       { stdio: 'inherit' },
     );
   } else {

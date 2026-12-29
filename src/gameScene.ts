@@ -4,7 +4,7 @@ import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_STAR
 import { BARGE_HULL, GOLD_FLUX_COLOR, PERK_AUTO_COOLANT_LOAD, PERK_AUTO_COOLANT_TILT_DEG, PERK_STRIP_SECONDS, SECTORS, WELD_TIERS, ZONE_LOOP_LENGTH, isGrandSmelter, legDistance, portQuota, type MutatorId, type PerkId } from './config';
 import { audio, type SmashTier } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, PERK_MULTIPLIERS, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type CruiseState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
-import { gameplayStart, gameplayStop, loadingStart, loadingStop, requestRewardedAd } from './portal';
+import { gameplayStart, gameplayStop, hasRewardedAd, isAdPlaying, loadingStart, loadingStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
 interface RippleVisual { sprite: Phaser.GameObjects.Image; age: number; }
@@ -77,6 +77,12 @@ export class GameScene extends Phaser.Scene {
   private invulnerableUntil = 0;
   private rescuePrompt = false;
   private rescuePromptShown = false;
+  private rescueTimer?: Phaser.Time.TimerEvent;
+  private readonly onWindowKeyDown = (event: KeyboardEvent): void => {
+    if (event.code === 'ArrowUp' || event.code === 'ArrowDown' || event.code === 'ArrowLeft' || event.code === 'ArrowRight' || event.code === 'Space') {
+      event.preventDefault();
+    }
+  };
   private retries = 0;
   private nextPortAt = legDistance(1);
   private legPortNumber = 1;
@@ -261,6 +267,8 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard?.off('keydown', this.onKeyDown, this);
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
     this.adBusy = false;
+    this.rescueTimer?.remove(false);
+    this.rescueTimer = undefined;
     if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
     this.hitStopTimer = undefined; this.time.timeScale = 1;
     this.blocks = []; this.barge = { angle: 0, angularVelocity: 0, y: 0, vy: 0 };
@@ -296,7 +304,7 @@ export class GameScene extends Phaser.Scene {
     this.applyPerkStats();
     this.controlHintDismissed = false;
     if (this.singleHint) this.tweens.killTweensOf(this.singleHint);
-    this.singleHint?.setVisible(true).setAlpha(.8);
+    this.singleHint?.setVisible(true).setAlpha(0.96);
     this.cameras.main.setBackgroundColor(PALETTE.BG_OBSIDIAN);
     this.cameras.main.setZoom(1); this.cameras.main.resetFX();
     try { this.best = Number(globalThis.localStorage?.getItem(STORAGE_BEST_KEY) ?? 0) || 0; } catch { this.best = 0; }
@@ -473,8 +481,8 @@ export class GameScene extends Phaser.Scene {
     const touchHints = initialResponsive.isTouchDevice || initialResponsive.isCompactHud;
     this.keyHints = [];
     this.singleHint = this.add.text(GAME_WIDTH / 2, 208, touchHints ? 'DRAG TO AIM  ·  RELEASE TO DROP' : 'A / D AIM  ·  CLICK / S DROP  ·  SPACE SMASH', {
-      fontFamily: UI_FONT, fontSize: '12px', color: '#CBD5E1', fontStyle: 'bold', backgroundColor: '#0B1220', padding: { x: 10, y: 4 },
-    }).setOrigin(.5).setDepth(5).setAlpha(.8);
+      fontFamily: UI_FONT, fontSize: '12px', color: '#CBD5E1', fontStyle: 'bold', backgroundColor: 'rgba(13, 18, 28, 0.88)', padding: { x: 10, y: 4 },
+    }).setOrigin(.5).setDepth(6.5).setAlpha(0.96);
     this.blockSprites = Array.from({ length: GRID_COLUMNS * GRID_ROWS }, () => this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(6).setVisible(false));
     this.ghostSprite = this.add.image(0, 0, `block-${COLORS[0]}`).setDisplaySize(BLOCK_WIDTH, BLOCK_HEIGHT).setDepth(5).setAlpha(0.34).setVisible(false);
     this.weldSeams = Array.from({ length: 48 }, () => this.add.image(-1000, -1000, 'weld-seam').setBlendMode(Phaser.BlendModes.ADD).setDepth(8).setVisible(false));
@@ -589,7 +597,7 @@ export class GameScene extends Phaser.Scene {
     this.events.on('play', () => this.beginRun());
     this.events.on('requireFreshDown', () => { this.requireFreshDown = true; this.aimPointerId = null; });
     this.events.on('pause', () => { if (this.started && !this.gameOver && !this.scene.isPaused()) { this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.heldAimDirection = 0; gameplayStop(); audio.setMusicPaused(true); this.scene.pause(); this.scene.get('UiScene')?.events.emit('paused'); } });
-    this.events.on('resume', () => { this.scene.resume(); gameplayStart(); audio.setMusicPaused(false); this.scene.get('UiScene')?.events.emit('resumed'); });
+    this.events.on('resume', () => { if (!this.scene.isPaused()) return; this.scene.resume(); gameplayStart(); audio.setMusicPaused(false); this.scene.get('UiScene')?.events.emit('resumed'); });
     this.events.on('pickPerk', (index: number) => this.pickPerk(index));
     this.events.on('revive', () => void this.revive());
     this.events.on('skipRescue', () => this.skipRescue());
@@ -599,6 +607,9 @@ export class GameScene extends Phaser.Scene {
     this.events.on('requestHud', () => this.emitHud());
     this.input.keyboard?.on('keydown', this.onKeyDown, this);
     this.input.keyboard?.on('keyup', this.onKeyUp, this);
+    this.input.keyboard?.addCapture(['SPACE', 'UP', 'DOWN', 'LEFT', 'RIGHT']);
+    window.removeEventListener('keydown', this.onWindowKeyDown, { capture: true });
+    window.addEventListener('keydown', this.onWindowKeyDown, { passive: false, capture: true });
     this.input.addPointer(2);
     this.events.on('uiPointerClaim', (id: number) => this.uiClaimedPointerIds.add(id));
     this.events.on('menuVisibility', (open: boolean) => {
@@ -661,6 +672,9 @@ export class GameScene extends Phaser.Scene {
     this.input.keyboard?.off('keyup', this.onKeyUp, this);
     this.scale.off('resize', this.handleResize, this);
     window.removeEventListener('stackquake-touchchange', this.handleTouchChange);
+    window.removeEventListener('keydown', this.onWindowKeyDown, { capture: true });
+    this.rescueTimer?.remove(false);
+    this.rescueTimer = undefined;
     if (this.hitStopTimer !== undefined) clearTimeout(this.hitStopTimer);
     this.hitStopTimer = undefined;
     this.time.timeScale = 1;
@@ -1646,7 +1660,7 @@ export class GameScene extends Phaser.Scene {
     this.railTile?.setPosition(-128, this.craneRailY - 10).setSize(width + 256, 20);
     this.hammer?.setPosition(this.rigX, this.craneRailY + 50).setRotation(0).setScale(Math.min(1, width / 900));
     this.keyHints?.forEach((hint, index) => hint.setPosition(width * [.22, .5, .78][index], this.craneRailY + 116).setAlpha(this.keyHintsAlpha));
-    this.singleHint?.setPosition(width / 2, Math.min(this.riverSurfaceY - 160, this.craneRailY + 146)).setVisible(!this.controlHintDismissed && this.totalWelds === 0).setAlpha(.7);
+    this.singleHint?.setPosition(width / 2, Math.min(this.riverSurfaceY - 160, this.craneRailY + 146)).setVisible(!this.controlHintDismissed && this.totalWelds === 0).setAlpha(0.96);
     this.crane?.setPosition(this.rigX, this.craneRailY).setRotation(0);
     this.drawHammerPistons();
     this.portAheadBadge?.setPosition(width - 18, riverY - 44);
@@ -2076,9 +2090,20 @@ export class GameScene extends Phaser.Scene {
   }
 
   private async revive(): Promise<void> {
-    if (!this.rescuePrompt || this.revived || this.adBusy) return;
+    if (!this.rescuePrompt || this.revived || this.adBusy || isAdPlaying()) return;
+    this.rescueTimer?.remove(false);
+    this.rescueTimer = undefined;
     this.adBusy = true;
-    const granted = await requestRewardedAd('revive'); this.adBusy = false; if (!granted || !this.rescuePrompt) return;
+    this.scene.get('UiScene')?.events.emit('rescueAdPending');
+    const claimRun = this.runGeneration;
+    const granted = await requestRewardedAd('revive');
+    if (claimRun !== this.runGeneration) return;
+    this.adBusy = false;
+    if (!granted || !this.rescuePrompt) {
+      this.rescuePrompt = false;
+      this.finishRun(this.currentFailure);
+      return;
+    }
     this.revived = true; this.gameOver = false; this.rescuePrompt = false; this.invulnerableUntil = this.elapsed + 2.5; this.barge.angle = 0; this.barge.angularVelocity = 0;
     this.sinking = false; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
     this.tweens.killTweensOf(this.bargeVisual); this.bargeVisual.setY(this.barge.y).setAlpha(1);
@@ -2088,41 +2113,48 @@ export class GameScene extends Phaser.Scene {
     this.scene.get('UiScene').events.emit('revived'); gameplayStart(); this.emitHud();
   }
   private skipRescue(): void {
-    if (!this.rescuePrompt) return;
+    if (!this.rescuePrompt || this.adBusy) return;
+    this.rescueTimer?.remove(false);
+    this.rescueTimer = undefined;
     this.rescuePrompt = false;
     this.finishRun(this.currentFailure);
   }
   private beginRescuePrompt(reason: FailureReason): void {
-    if (this.rescuePromptShown || this.revived || this.gameOver) { this.finishRun(reason); return; }
+    if (!hasRewardedAd() || this.rescuePromptShown || this.revived || this.gameOver) { this.finishRun(reason); return; }
     this.cancelPerkPicker();
     this.currentFailure = reason;
     this.rescuePromptShown = true;
     this.rescuePrompt = true;
     this.scene.get('UiScene')?.events.emit('rescuePrompt');
-    this.time.delayedCall(3000, () => {
-      if (this.rescuePrompt) { this.rescuePrompt = false; this.finishRun(this.currentFailure); }
+    this.rescueTimer?.remove(false);
+    this.rescueTimer = this.time.delayedCall(3000, () => {
+      this.rescueTimer = undefined;
+      if (this.rescuePrompt && !this.adBusy) { this.rescuePrompt = false; this.finishRun(this.currentFailure); }
     });
   }
   private async doubleScore(): Promise<void> {
-    if (!this.gameOver || this.doubledScore || this.adBusy || this.runScore <= 0) return;
+    if (!this.gameOver || this.doubledScore || this.adBusy || isAdPlaying() || this.runScore <= 0) return;
     const claimRun = this.runGeneration;
     this.adBusy = true;
+    this.scene.get('UiScene')?.events.emit('doubleScorePending', true);
     const granted = await requestRewardedAd('doubleScore');
     if (claimRun !== this.runGeneration || !this.gameOver) return;
     this.adBusy = false;
+    this.scene.get('UiScene')?.events.emit('doubleScorePending', false);
     if (granted) {
       this.doubledScore = true;
       this.score += this.runScore;
       this.best = Math.max(this.best, this.score);
       try { globalThis.localStorage?.setItem(STORAGE_BEST_KEY, String(this.best)); } catch { /* keep score for this run */ }
-      const zone = SECTORS[this.sectorIndex] ?? SECTORS[0];
-      this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart, this.legPortNumber, `${zone.id}${mkSuffix(this.mkLoop)}`, this.runScore);
     }
+    const zone = SECTORS[this.sectorIndex] ?? SECTORS[0];
+    this.scene.get('UiScene')?.events.emit('gameover', this.score, this.best, this.revived, this.doubledScore, this.distanceMeters, this.currentFailure, this.score >= this.bestAtRunStart, this.legPortNumber, `${zone.id}${mkSuffix(this.mkLoop)}`, this.runScore);
   }
   private retry(): void {
     this.runGeneration += 1;
     this.aimPointerId = null; this.uiClaimedPointerIds.clear(); this.requireFreshDown = false;
     this.gameOver = false; this.rescuePrompt = false; this.sinking = false; this.adBusy = false; this.runScore = 0;
+    this.rescueTimer?.remove(false); this.rescueTimer = undefined;
     this.barge.angle = 0; this.barge.angularVelocity = 0; this.barge.y = this.riverSurfaceY - 24; this.barge.vy = 0;
     this.blocks = []; this.debrisBodies.forEach(({ sprite }) => sprite.setVisible(false)); this.debrisBodies = [];
     this.dropInProgress = false; this.bufferedDropUntil = 0; this.distanceMeters = 0; this.score = 0; this.combo = 1;
@@ -2140,7 +2172,7 @@ export class GameScene extends Phaser.Scene {
     this.steamEmitter?.stop(); this.steamEmitter?.killAll();
     this.smokeEmitter?.stop(); this.smokeEmitter?.killAll();
     this.bowSprayEmitter?.stop(); this.bowSprayEmitter?.killAll();
-    gameplayStop(); this.scene.stop('UiScene');
+    this.scene.stop('UiScene');
     this.scene.restart();
   }
   private finishRun(reason: FailureReason = 'stack'): void {
@@ -2768,7 +2800,6 @@ export class GameScene extends Phaser.Scene {
     if (this.hasValidWeld) this.weldSeamFlash = 1;
     this.renderWorld();
     this.emitHud();
-    loadingStop();
   }
   private deliverAtSmelterPort(): void {
     const portNum = this.activePortNumber || this.legPortNumber;
@@ -2889,7 +2920,7 @@ export class GameScene extends Phaser.Scene {
 
   public update(time: number, deltaMs: number): void {
     const rawDelta = Phaser.Math.Clamp(deltaMs / 1000, 0, 0.033);
-    if (this.perkPickerActive) {
+    if (this.perkPickerActive && !this.rescuePrompt && !this.adBusy) {
       this.perkPickerTimer -= rawDelta;
       if (this.perkPickerTimer <= 0) this.autoPickPerk();
     }
@@ -2926,7 +2957,7 @@ export class GameScene extends Phaser.Scene {
       if (this.sinking) { this.barge.y = (this.barge.y ?? this.riverSurfaceY - 24) + 36 * delta; this.bargeVisual.setAlpha(Math.max(.2, this.bargeVisual.alpha - delta * .18)); }
       this.renderWorld(); return;
     }
-    if (this.rescuePrompt) { this.renderWorld(); return; }
+    if (this.rescuePrompt || this.adBusy) { this.renderWorld(); return; }
     if (this.started) { this.elapsed += delta; this.smashClock += delta; }
     this.updateSwellEvents(delta);
     if (this.started && !this.dropInProgress) {

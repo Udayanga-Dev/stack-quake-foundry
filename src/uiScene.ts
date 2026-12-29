@@ -109,6 +109,8 @@ export class UiScene extends Phaser.Scene {
   private gameOverState?: GameOverState;
   private rescueExpiresAt = 0;
   private rescueProgress?: Phaser.GameObjects.Rectangle;
+  private rescueAdPending = false;
+  private doubleScorePending = false;
   private lastMutedRendered?: boolean;
   private lastMusicMutedRendered?: boolean;
   private lastLayoutNarrow = false;
@@ -164,7 +166,7 @@ export class UiScene extends Phaser.Scene {
     this.lastQuotaDiscreteKey = '';
     this.lastCooldownWeldReady = undefined;
 
-    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed', 'menuVisibility', 'toast'];
+    const oldEvents = ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'rescueAdPending', 'doubleScorePending', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed', 'menuVisibility', 'toast'];
     oldEvents.forEach((event) => this.events.off(event));
     this.clearToasts();
 
@@ -268,12 +270,24 @@ export class UiScene extends Phaser.Scene {
     this.events.on('spectacle', (message: string) => this.showNotice(message, 0x38BDF8, 3, 1250));
     this.events.on('gameover', (score: number, best: number, revived: boolean, doubled: boolean, distance: number, reason: FailureReason = 'stack', newRecord = false, portNum = this.state.portNum, sectorId = this.state.sectorId, runScore = score) =>
       this.showGameOver(score, best, revived, doubled, distance, reason, newRecord, portNum, sectorId, runScore));
-    this.events.on('revived', () => this.clearOverlay());
+    this.events.on('revived', () => { this.rescueAdPending = false; this.clearOverlay(); });
     this.events.on('runStarted', () => this.clearOverlay());
     this.events.on('paused', () => this.showPause());
     this.events.on('resumed', () => this.clearOverlay());
-    this.events.on('rescuePrompt', () => { this.rescueExpiresAt = Date.now() + 3000; this.showRescuePrompt(); });
-    this.events.on('reset', () => { this.clearOverlay(); this.dismissPerkStrip(); this.clearToasts(); this.gameOverState = undefined; this.state.started = false; });
+    this.events.on('rescuePrompt', () => { this.rescueAdPending = false; this.rescueExpiresAt = Date.now() + 3000; this.showRescuePrompt(); });
+    this.events.on('rescueAdPending', () => {
+      this.rescueAdPending = true;
+      if (this.rescueProgress) this.tweens.killTweensOf(this.rescueProgress);
+      if (this.overlayMode === 'rescue') this.showRescuePrompt();
+    });
+    this.events.on('doubleScorePending', (pending: boolean) => {
+      this.doubleScorePending = Boolean(pending);
+      if (this.overlayMode === 'gameover' && this.gameOverState) {
+        const g = this.gameOverState;
+        this.showGameOver(g.score, g.best, g.revived, g.doubled, g.distance, g.reason, g.newRecord, g.portNum, g.sectorId, g.runScore);
+      }
+    });
+    this.events.on('reset', () => { this.clearOverlay(); this.dismissPerkStrip(); this.clearToasts(); this.gameOverState = undefined; this.rescueAdPending = false; this.doubleScorePending = false; this.state.started = false; });
 
     this.layout(this.scale.width || GAME_WIDTH, this.scale.height || GAME_HEIGHT);
     this.scale.off('resize', this.handleResize, this);
@@ -290,7 +304,7 @@ export class UiScene extends Phaser.Scene {
   }
 
   private shutdown(): void {
-    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed', 'menuVisibility', 'toast']) {
+    for (const event of ['hud', 'cooldown', 'weldReady', 'scorePopup', 'portCash', 'port', 'danger', 'overdrive', 'spectacle', 'gameover', 'revived', 'gate', 'gateHit', 'rescuePrompt', 'rescueAdPending', 'doubleScorePending', 'runStarted', 'paused', 'resumed', 'reset', 'mutator', 'perkOffer', 'perkPicked', 'perkDismissed', 'menuVisibility', 'toast']) {
       this.events.off(event);
     }
     this.input.keyboard?.off('keydown', this.onMenuKeyDown, this);
@@ -838,14 +852,14 @@ export class UiScene extends Phaser.Scene {
     this.panel(this.overlay, cx, cy, cardW, cardH, 0xFB7185);
     this.overlay.add(this.add.text(cx, cy - 69, 'HULL CRITICAL', { fontFamily: UI_FONT, fontSize: this.width < 500 ? '20px' : '25px', color: '#FFF1F2', fontStyle: 'bold' }).setOrigin(0.5));
     this.overlay.add(this.add.text(cx, cy - 37, 'EMERGENCY PUMP?  [WATCH AD]', { fontFamily: UI_FONT, fontSize: '13px', color: '#FDBA74', fontStyle: 'bold' }).setOrigin(0.5));
-    const remaining = Math.max(0, this.rescueExpiresAt - Date.now());
+    const remaining = this.rescueAdPending ? 0 : Math.max(0, this.rescueExpiresAt - Date.now());
     const track = this.add.rectangle(cx, cy - 10, Math.min(300, cardW - 72), 5, 0x334155, 1);
     this.overlay.add(track);
-    this.rescueProgress = this.add.rectangle(cx - track.width / 2, cy - 10, track.width * remaining / 3000, 5, 0xFBBF24, 1).setOrigin(0, 0.5);
+    this.rescueProgress = this.add.rectangle(cx - track.width / 2, cy - 10, track.width * (this.rescueAdPending ? 1 : remaining / 3000), 5, 0xFBBF24, 1).setOrigin(0, 0.5);
     this.overlay.add(this.rescueProgress);
-    if (remaining > 0) this.tweens.add({ targets: this.rescueProgress, width: 0, duration: remaining, ease: 'Linear' });
-    this.addAction(this.overlay, cy + 35, 'WATCH AD  ·  PUMP HULL', () => this.scene.get('GameScene').events.emit('revive'), Math.min(310, cardW - 60), 44, true);
-    this.addAction(this.overlay, cy + 83, 'SKIP  [ESC]', () => this.scene.get('GameScene').events.emit('skipRescue'), Math.min(310, cardW - 60), 38);
+    if (!this.rescueAdPending && remaining > 0) this.tweens.add({ targets: this.rescueProgress, width: 0, duration: remaining, ease: 'Linear' });
+    this.addAction(this.overlay, cy + 35, this.rescueAdPending ? 'LOADING AD...' : 'WATCH AD  ·  PUMP HULL', () => this.scene.get('GameScene').events.emit('revive'), Math.min(310, cardW - 60), 44, !this.rescueAdPending, 1, this.rescueAdPending);
+    this.addAction(this.overlay, cy + 83, 'SKIP  [ESC]', () => this.scene.get('GameScene').events.emit('skipRescue'), Math.min(310, cardW - 60), 38, false, 1, this.rescueAdPending);
   }
 
   private showGameOver(score: number, best: number, revived: boolean, doubled: boolean, distance: number, reason: FailureReason, newRecord: boolean, portNum: number, sectorId: string, runScore: number): void {
@@ -892,6 +906,8 @@ export class UiScene extends Phaser.Scene {
       gap(14);
       if (doubled) {
         this.addAction(this.overlay, curY + 21 * scale, 'CLAIMED', () => undefined, innerW, 42 * scale, false, scale, true);
+      } else if (this.doubleScorePending) {
+        this.addAction(this.overlay, curY + 21 * scale, 'LOADING AD...', () => undefined, innerW, 42 * scale, false, scale, true);
       } else {
         this.addAction(this.overlay, curY + 21 * scale, `2X SCORE (+${Math.floor(runScore).toLocaleString('en-US')}) · AD`, () => this.scene.get('GameScene').events.emit('doubleScore'), innerW, 42 * scale, false, scale);
       }
