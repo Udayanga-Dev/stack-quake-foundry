@@ -4,7 +4,7 @@ import { AMBIENT, AUTO_DROP_MIN_SECONDS, AUTO_DROP_RAMP_DISTANCE, AUTO_DROP_STAR
 import { BARGE_HULL, GOLD_FLUX_COLOR, PERK_AUTO_COOLANT_LOAD, PERK_AUTO_COOLANT_TILT_DEG, PERK_STRIP_SECONDS, SECTORS, WELD_TIERS, ZONE_LOOP_LENGTH, isGrandSmelter, legDistance, portQuota, type MutatorId, type PerkId } from './config';
 import { audio, type SmashTier } from './audio';
 import { applyLandingImpulse, boostRatio, cellCenterX, computePlaningPitch, dropWouldMatch, findWeldClusters, fixedBridgeUndersideY, fixedPierBottomY, hullLoadRatio, isForgedIngot, PERK_MULTIPLIERS, settleBlocks, stepBarge, stepBoatSurge, stepCruise, stepDebris, stepSpeedBoost, triggerSpeedBoost, type Block, type BargeState, type BoatSurgeState, type CruiseState, type DynamicDebris, type SpeedBoostState, weldBlocks } from './physics';
-import { gameplayStart, gameplayStop, requestRewardedAd } from './portal';
+import { gameplayStart, gameplayStop, loadingStart, loadingStop, requestRewardedAd } from './portal';
 
 interface DebrisVisual extends DynamicDebris { sprite: Phaser.GameObjects.Image; }
 interface RippleVisual { sprite: Phaser.GameObjects.Image; age: number; }
@@ -249,6 +249,7 @@ export class GameScene extends Phaser.Scene {
   public constructor() { super('GameScene'); }
 
   public create(): void {
+    loadingStart();
     this.runGeneration += 1;
     this.tweens.killAll();
     this.time.removeAllEvents();
@@ -650,6 +651,7 @@ export class GameScene extends Phaser.Scene {
     this.input.mouse?.disableContextMenu();
     this.renderWorld();
     this.emitHud();
+    loadingStop();
   }
 
   private shutdown(): void {
@@ -2766,6 +2768,7 @@ export class GameScene extends Phaser.Scene {
     if (this.hasValidWeld) this.weldSeamFlash = 1;
     this.renderWorld();
     this.emitHud();
+    loadingStop();
   }
   private deliverAtSmelterPort(): void {
     const portNum = this.activePortNumber || this.legPortNumber;
