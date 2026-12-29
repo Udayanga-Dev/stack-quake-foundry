@@ -882,15 +882,6 @@ export class AudioSynth {
     this.fmRing(when, 920, 0.05, 0.022, { ratio: 1.73, index: 1.05 });
     this.tone(when, 'triangle', 190, 130, 0.032, 0.018, { attack: 0.001 });
   }
-  public playHullUnlock(): void {
-    if (!this.ready()) return;
-    const when = this.context!.currentTime + 0.005;
-    this.noiseBurst(when, 0.06, 0.036, { filterType: 'bandpass', startHz: 1800, endHz: 900, q: 1.4, attack: 0.002, wet: 0.15 });
-    this.tone(when, 'triangle', 130, 58, 0.14, 0.075, { attack: 0.003 });
-    this.crystallineChime(when + 0.07, 440, 0.8, 0.04, { wet: 0.6, pan: -0.12 });
-    this.crystallineChime(when + 0.13, 659.25, 0.95, 0.036, { wet: 0.62, pan: 0.16 });
-    this.duckMusic(2.4, 0.3);
-  }
 
   private startScheduler(): void {
     if (!this.context || this.schedulerId !== undefined) return;
