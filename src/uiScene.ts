@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { SMASH_ZONE_HEIGHT } from './config';
 import { audio } from './audio';
 import { AD_RAIL_HEIGHT, COMPACT_HUD_HEIGHT, COMPACT_HUD_UI_HEIGHT, GAME_HEIGHT, GAME_WIDTH, GOLD_FLUX_COLOR, HUD_HEIGHT, PERK_MAX_STACK, PERK_STRIP_SECONDS, PORT_AHEAD_ALERT_METERS, legDistance, responsiveState } from './config';
-import { hasExternalBannerAd } from './portal';
+import { hasBannerAd, hasRewardedAd } from './portal';
 import type { FailureReason, GameScene } from './gameScene';
 
 export interface HudState {
@@ -145,7 +145,7 @@ export class UiScene extends Phaser.Scene {
   public constructor() { super('UiScene'); }
 
   public create(): void {
-    document.getElementById('ad-banner-slot')?.setAttribute('data-ad-active', String(hasExternalBannerAd()));
+    document.getElementById('ad-banner-slot')?.setAttribute('data-ad-active', String(hasBannerAd()));
     this.tweens.killAll();
     this.time.removeAllEvents();
     this.overlay?.destroy(true);
@@ -858,7 +858,7 @@ export class UiScene extends Phaser.Scene {
     const mobile = this.width < 720, pad = mobile ? 20 : 28;
     const cardW = Math.min(this.width - (mobile ? 24 : this.width < 1024 ? 64 : 96), mobile ? 390 : this.width < 1024 ? 440 : 460);
     const innerW = cardW - pad * 2;
-    const rewardVisible = runScore > 0;
+    const rewardVisible = runScore > 0 && hasRewardedAd();
     const rewardSlotH = rewardVisible ? 42 : 0;
     const contentH = 28 + 4 + 18 + 14 + 14 + 2 + 44 + 8 + 16 + 4 + 16 + (rewardSlotH ? 14 + rewardSlotH : 0) + 12 + 54;
     const scale = Math.min(1, Math.max(.1, (this.height - 24 - 46) / contentH));
