@@ -38,10 +38,8 @@ export function portQuota(portNum: number): number {
 export function isGrandSmelter(portNum: number): boolean {
   return portNum > 0 && portNum % 3 === 0;
 }
-export const GRAND_SMELTER_SCRAP_MULT = 1.5;
 export const GRAND_SMELTER_SCORE_MULT = 1.5;
 export const ZONE_LOOP_LENGTH = 10;
-export const ZONE_SCRAP_LOOP_BONUS = 0.25;
 export const PERK_MAX_STACK = 2;
 export const PERK_STRIP_SECONDS = 7;
 export const PERK_AUTO_COOLANT_LOAD = 0.55;
@@ -54,10 +52,10 @@ export const PERKS = [
 ] as const;
 export type PerkId = typeof PERKS[number]['id'];
 export const MUTATORS = [
-  { id: 'standard', name: 'STANDARD', detail: 'NORMAL BALANCE' },
-  { id: 'thermalSwell', name: 'THERMAL SWELL', detail: '8s WAVES · +20% WELD SURGE' },
-  { id: 'fluxVein', name: 'FLUX VEIN', detail: '2X GOLD FLUX RATE' },
-  { id: 'expressCurrent', name: 'EXPRESS CURRENT', detail: '+18% SPEED · +300 QUOTA BONUS' },
+  { id: 'standard', name: 'STANDARD', detail: '' },
+  { id: 'thermalSwell', name: 'THERMAL SWELL', detail: '' },
+  { id: 'fluxVein', name: 'FLUX VEIN', detail: '2X FLUX' },
+  { id: 'expressCurrent', name: 'EXPRESS', detail: '+18% SPD' },
 ] as const;
 export type MutatorId = typeof MUTATORS[number]['id'];
 export const MUTATOR_FX = {
@@ -185,11 +183,11 @@ export const WELD_TIERS = {
 } as const;
 export const SECTOR_LENGTH = 1000;
 export const SECTORS = [
-  { id: 'Z1', name: 'SLAG CANAL', colors: 3, swell: 1, current: 1, scrap: 1, flux: 1, crane: 1, atmoAlpha: 0.96, horizonTint: 0xE8D2B0, skyTint: 0xD8C3A6, hazeTint: 0xEED9B8, lavaTint: 0xFFF1DC },
-  { id: 'Z2', name: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.05, scrap: 1.15, flux: 1, crane: 1, atmoAlpha: 0.98, horizonTint: 0xFFD2A8, skyTint: 0xFFB87A, hazeTint: 0xFFC9A0, lavaTint: 0xFFD9B0 },
-  { id: 'Z3', name: 'DEEP CORE', colors: 4, swell: 1.6, current: 1.08, scrap: 1.25, flux: 1.35, crane: 1.25, atmoAlpha: 1, horizonTint: 0xE8A0A0, skyTint: 0xC96A6A, hazeTint: 0xE0A090, lavaTint: 0xFFC0A8 },
-  { id: 'Z4', name: 'SULFUR RIFT', colors: 4, swell: 1.85, current: 1.12, scrap: 1.4, flux: 2, crane: 1.05, atmoAlpha: 0.94, horizonTint: 0x5C8D8A, skyTint: 0x355E63, hazeTint: 0x9FB98C, lavaTint: 0xFFE9A0 },
-  { id: 'Z5', name: 'WHITE-HEAT CALDERA', colors: 4, swell: 1.55, current: 1.22, scrap: 1.75, flux: 1.2, crane: 1.1, atmoAlpha: 0.98, horizonTint: 0x777E88, skyTint: 0x3D4650, hazeTint: 0xB8C2CC, lavaTint: 0xB8F2FF },
+  { id: 'Z1', name: 'SLAG CANAL', short: 'SLAG CANAL', colors: 3, swell: 1, current: 1, flux: 1, crane: 1, atmoAlpha: 0.96, horizonTint: 0xE8D2B0, skyTint: 0xD8C3A6, hazeTint: 0xEED9B8, lavaTint: 0xFFF1DC },
+  { id: 'Z2', name: 'EMBER GORGE', short: 'EMBER GORGE', colors: 4, swell: 1.35, current: 1.05, flux: 1, crane: 1, atmoAlpha: 0.98, horizonTint: 0xFFD2A8, skyTint: 0xFFB87A, hazeTint: 0xFFC9A0, lavaTint: 0xFFD9B0 },
+  { id: 'Z3', name: 'DEEP CORE', short: 'DEEP CORE', colors: 4, swell: 1.6, current: 1.08, flux: 1.35, crane: 1.25, atmoAlpha: 1, horizonTint: 0xE8A0A0, skyTint: 0xC96A6A, hazeTint: 0xE0A090, lavaTint: 0xFFC0A8 },
+  { id: 'Z4', name: 'SULFUR RIFT', short: 'SULFUR RIFT', colors: 4, swell: 1.85, current: 1.12, flux: 2, crane: 1.05, atmoAlpha: 0.94, horizonTint: 0x5C8D8A, skyTint: 0x355E63, hazeTint: 0x9FB98C, lavaTint: 0xFFE9A0 },
+  { id: 'Z5', name: 'WHITE-HEAT CALDERA', short: 'CALDERA', colors: 4, swell: 1.55, current: 1.22, flux: 1.2, crane: 1.1, atmoAlpha: 0.98, horizonTint: 0x777E88, skyTint: 0x3D4650, hazeTint: 0xB8C2CC, lavaTint: 0xB8F2FF },
 ] as const;
 export const AMBIENT = {
   hazeParallax: 0.05, farRidgeParallax: 0.14, cableParallax: 0.24,
@@ -205,17 +203,9 @@ export const AMBIENT = {
   emberFrequency: 55, swellEmberFrequency: 20,
   waterlineLoadWarn: 0.75, waterlineTiltWarnDeg: 21,
 } as const;
-export const STORAGE_SCRAP_KEY = 'stack-quake-foundry-scrap';
 export const STORAGE_SFX_MUTED_KEY = 'stack-quake-foundry-sfx-muted';
 export const STORAGE_MUSIC_MUTED_KEY = 'stack-quake-foundry-music-muted';
-export const STORAGE_HULLS_KEY = 'stack-quake-foundry-unlocked-hulls';
-export const STORAGE_SELECTED_HULL_KEY = 'stack-quake-foundry-selected-hull';
-export const HULLS = [
-  { id: 'standard', name: 'Standard Barge', cost: 0, stability: 1, maxLoad: 1, boost: 1, weldPush: 1 },
-  { id: 'wide', name: 'Wide-Keel Tanker', cost: 250, stability: 1.18, maxLoad: 1.18, boost: 1, weldPush: 1 },
-  { id: 'ironclad', name: 'Ironclad Twin-Jet', cost: 600, stability: 1, maxLoad: 1, boost: 1.2, weldPush: 1.1 },
-] as const;
-export type HullId = typeof HULLS[number]['id'];
+export const BARGE_HULL = { stability: 1, maxLoad: 1, boost: 1, weldPush: 1 } as const;
 export const BRIDGE_RECOIL_PX = 48;
 export const ENVIRONMENT_OFFSCREEN_BUFFER = 160;
 export const ENVIRONMENT_SCROLL_FACTOR = 2.1;

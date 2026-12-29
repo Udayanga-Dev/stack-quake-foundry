@@ -10,6 +10,26 @@ const port = 4173;
 const base = `http://127.0.0.1:${port}`;
 await mkdir(shots, { recursive: true });
 const gameSceneSource = await readFile(path.join(root, 'src/gameScene.ts'), 'utf8');
+const uiSceneSource = await readFile(path.join(root, 'src/uiScene.ts'), 'utf8');
+const configSource = await readFile(path.join(root, 'src/config.ts'), 'utf8');
+const audioSource = await readFile(path.join(root, 'src/audio.ts'), 'utf8');
+for (const forbidden of ['STORAGE_SCRAP_KEY', 'STORAGE_HULLS_KEY', 'STORAGE_SELECTED_HULL_KEY', 'playHullUnlock', 'addHullSelector', 'readHullProgress']) {
+  if (uiSceneSource.includes(forbidden) || configSource.includes(forbidden) || audioSource.includes(forbidden) || gameSceneSource.includes(forbidden)) {
+    throw new Error(`Removed hull/scrap symbol still present: ${forbidden}`);
+  }
+}
+for (const required of ['this.toastQueue.length > 2', 'Math.max(120, this.width - 24)', 'while (text.width > innerMax && fontSize > 9)']) {
+  if (!uiSceneSource.includes(required)) throw new Error(`Toast queue clamping check missing: ${required}`);
+}
+for (const width of [360, 390, 768, 1280]) {
+  const maxWidth = Math.max(120, width - 24);
+  const padX = width < 420 ? 16 : 20;
+  const pillW = Math.min(maxWidth, Math.max(124, maxWidth));
+  if (pillW > width - 24 || (width - pillW) / 2 < 12) {
+    throw new Error(`Toast horizontal margin below 12px at ${width}px`);
+  }
+  if (maxWidth - padX * 2 <= 80) throw new Error(`Toast inner width collapsed at ${width}px`);
+}
 for (const required of ['const innerLeftX = -pierX - 8 + 1.5;', 'const innerRightX = pierX + 8 - 1.5;', 'Phaser.Math.Clamp(x, innerLeftX, innerRightX)', 'Phaser.Math.Clamp(x + 44, innerLeftX, innerRightX)', 'if (x1 - x0 > 0.001)']) {
   if (!gameSceneSource.includes(required)) throw new Error(`Smelter Port truss bound check missing: ${required}`);
 }
@@ -43,10 +63,14 @@ try {
     page.on('pageerror', e => failures.push(`${name}: pageerror: ${e.message}`));
     page.on('requestfailed', req => failures.push(`${name}: failed request ${req.url()} (${req.failure()?.errorText})`));
     page.on('request', req => { if (!req.url().startsWith(base) && !req.url().startsWith('data:') && !req.url().startsWith('blob:')) { external.push(req.url()); failures.push(`${name}: external request ${req.url()}`); } });
-    await page.addInitScript(({ scrap }) => {
+    await page.addInitScript(({ legacyScrap }) => {
       localStorage.clear();
-      if (scrap !== null) localStorage.setItem('stack-quake-foundry-scrap', String(scrap));
-    }, { scrap });
+      if (legacyScrap !== null) {
+        localStorage.setItem('stack-quake-foundry-scrap', String(legacyScrap));
+        localStorage.setItem('stack-quake-foundry-unlocked-hulls', '["standard","wide"]');
+        localStorage.setItem('stack-quake-foundry-selected-hull', 'wide');
+      }
+    }, { legacyScrap: scrap });
     await page.goto(base, { waitUntil: 'networkidle', timeout: 30000 });
     await page.waitForSelector('canvas');
     await page.waitForTimeout(1800);
@@ -59,7 +83,7 @@ try {
   const snap = async (s, label) => { await s.page.screenshot({ path: path.join(shots, `${s.name}-${label}.png`) }); };
   const canvasClick = async (s, x = s.width / 2, y = s.height / 2) => s.page.mouse.click(x, y);
   const play = async s => {
-    const x = s.width / 2, y = s.height * 0.615;
+    const x = s.width / 2, y = s.height * 0.585;
     if (s.width < 500) await s.page.touchscreen.tap(x, y); else await canvasClick(s, x, y);
     await s.page.waitForTimeout(450);
   };
@@ -79,8 +103,8 @@ try {
         await canvasClick(s, width / 2, height * .46); await s.page.waitForTimeout(250); await snap(s, `resume-${cycle}`);
         for (let drop = 0; drop < 9; drop++) { await s.page.keyboard.press('ArrowDown'); await s.page.waitForTimeout(150); }
         await s.page.waitForTimeout(350); await snap(s, `gameover-${cycle}`);
-        await canvasClick(s, width / 2, height * .72); await s.page.waitForTimeout(450); await snap(s, `retry-${cycle}`);
-        await canvasClick(s, width / 2, height * .615); await s.page.waitForTimeout(450); await snap(s, `retry-start-${cycle}`);
+        await canvasClick(s, width / 2, height * .665); await s.page.waitForTimeout(450); await snap(s, `retry-${cycle}`);
+        await canvasClick(s, width / 2, height * .585); await s.page.waitForTimeout(450); await snap(s, `retry-start-${cycle}`);
       }
     } else {
       // A fresh play tap must not leak into the playfield as a block drop.
